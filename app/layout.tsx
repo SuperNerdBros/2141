@@ -1,4 +1,5 @@
 import type { Metadata, Viewport } from 'next';
+import { BootScreen } from '@/components/templates/BootScreen';
 import './globals.css';
 
 export const metadata: Metadata = {
@@ -35,10 +36,11 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="anonymous" />
         <link
           rel="stylesheet"
-          href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@600;700&family=DM+Sans:wght@400;500;700&family=JetBrains+Mono:wght@500;700&family=Press+Start+2P&display=swap"
+          href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@600;700&family=DM+Sans:wght@400;500;700&family=JetBrains+Mono:wght@500;700&family=Press+Start+2P&family=Silkscreen&display=swap"
         />
       </head>
       <body className="font-sans antialiased bg-[#07090f] text-slate-100" suppressHydrationWarning>
+        <BootScreen />
         {children}
       </body>
     </html>

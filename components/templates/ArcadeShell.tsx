@@ -1,6 +1,7 @@
 'use client';
 
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { StudioSplash } from '@/components/templates/StudioSplash';
 import {
   FIXED_TIME_STEP,
   MAX_FRAME_DELTA,
@@ -197,8 +198,14 @@ export class GameEngine {
 
 export function ArcadeShell() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  // Starts true on server and client so hydration matches; the splash itself honors `?nosplash`.
+  const [splashing, setSplashing] = useState(true);
 
+  // The engine boots only after the splash, so skip keys/taps never reach the game.
   useEffect(() => {
+    if (splashing) {
+      return;
+    }
     const canvas = canvasRef.current;
     if (!canvas) {
       return;
@@ -211,14 +218,17 @@ export function ArcadeShell() {
     return () => {
       engine.stop();
     };
-  }, []);
+  }, [splashing]);
 
   return (
-    <canvas
-      ref={canvasRef}
-      tabIndex={0}
-      aria-label="2141 arcade game canvas"
-      className="fixed inset-0 block w-full h-full bg-[#060913] touch-none select-none outline-none"
-    />
+    <>
+      <canvas
+        ref={canvasRef}
+        tabIndex={0}
+        aria-label="2141 arcade game canvas"
+        className="fixed inset-0 block w-full h-full bg-[#060913] touch-none select-none outline-none"
+      />
+      {splashing && <StudioSplash onDone={() => setSplashing(false)} />}
+    </>
   );
 }
