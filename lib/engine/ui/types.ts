@@ -1,0 +1,36 @@
+import type { StageOrientation } from '../types';
+
+export interface CanvasRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export type CanvasUiAction =
+  | { type: 'start-game' }
+  | { type: 'start-tutorial' }
+  | { type: 'tutorial-next-step' }
+  | { type: 'select-orientation'; orientation: StageOrientation }
+  | { type: 'cycle-ship'; direction: -1 | 1 }
+  | { type: 'pause' }
+  | { type: 'resume' }
+  | { type: 'restart' }
+  | { type: 'main-menu' }
+  | { type: 'next-stage' }
+  | { type: 'toggle-mute' }
+  | { type: 'fire-wave' }
+  | { type: 'toggle-pod' };
+
+export interface CanvasButtonHitbox {
+  id: string;
+  rect: CanvasRect;
+  action: CanvasUiAction;
+  disabled?: boolean;
+}
+
+export interface CanvasPointerState {
+  x: number;
+  y: number;
+  active: boolean;
+}
