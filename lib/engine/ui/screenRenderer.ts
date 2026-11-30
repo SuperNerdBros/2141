@@ -1,17 +1,38 @@
-import { formatLocaleNumber } from '@/lib/utils';
+import { formatLocaleNumber, formatLocalePercent } from '@/lib/utils';
 import {
   ORIENTATION_LABELS,
   ORIENTATION_SEQUENCE,
   SHIP_SEQUENCE,
   SHIP_SPECS,
 } from '../constants';
+import {
+  CONTROL_ACTION_SPECS,
+  formatKeyCodeLabel,
+} from '../controlBindings';
+import {
+  BASELINE_HIT_RATE,
+  BASELINE_TIME_TO_KILL,
+  type DifficultyTier,
+} from '../difficultyScaler';
+import {
+  getOrientationVectors,
+  isReverseHorizontalOrientation,
+  isSideScrollOrientation,
+} from '../orientation';
 import type { SpriteAtlas } from '../spriteAtlas';
 import { TUTORIAL_ITEM_GUIDE } from '../tutorialDirector';
-import type { Bounds, HudSnapshot, ShipId, StageOrientation } from '../types';
+import type {
+  Bounds,
+  HudSnapshot,
+  ShipId,
+  StageClearSummary,
+  StageOrientation,
+} from '../types';
 import {
   drawArcadeOptionButton,
   drawArcadeStartButton,
   drawCanvasButton,
+  drawGearGlyph,
   drawPanel,
   drawPixelSparkle,
   drawSpeakerGlyph,
@@ -37,7 +58,11 @@ export function renderCanvasModalScreen(
 
   ctx.save();
 
-  if (hud.phase === 'TITLE_MENU') {
+  if (hud.settingsOpen) {
+    ctx.fillStyle = 'rgba(7, 9, 15, 0.8)';
+    ctx.fillRect(0, 0, bounds.width, bounds.height);
+    renderSettingsScreen(ctx, bounds, hud, pointer, hitboxes, elapsedTime);
+  } else if (hud.phase === 'TITLE_MENU') {
     renderTitleScreen(
       ctx,
       bounds,
@@ -123,6 +148,26 @@ function drawClassicArcadeHeader(
   drawSpeakerGlyph(ctx, muteRect.x + 15, muteRect.y + 15, hud.soundMuted, '#e2e8f0');
   hitboxes.push({ id: 'title-mute', rect: muteRect, action: { type: 'toggle-mute' } });
 
+  const settingsRect: CanvasRect = { x: muteRect.x - 36, y: 12, width: 30, height: 30 };
+  const settingsHovered = isRectHovered(settingsRect, pointer);
+  ctx.fillStyle = settingsHovered ? 'rgba(51, 65, 85, 0.85)' : 'rgba(10, 16, 32, 0.72)';
+  ctx.strokeStyle = settingsHovered ? '#fbbf24' : '#334155';
+  ctx.lineWidth = 1.5;
+  ctx.fillRect(settingsRect.x, settingsRect.y, settingsRect.width, settingsRect.height);
+  ctx.strokeRect(
+    settingsRect.x + 0.5,
+    settingsRect.y + 0.5,
+    settingsRect.width - 1,
+    settingsRect.height - 1
+  );
+  drawGearGlyph(
+    ctx,
+    settingsRect.x + 15,
+    settingsRect.y + 15,
+    settingsHovered ? '#fbbf24' : '#e2e8f0'
+  );
+  hitboxes.push({ id: 'title-settings', rect: settingsRect, action: { type: 'open-settings' } });
+
   ctx.restore();
 }
 
@@ -207,7 +252,7 @@ function drawTitleLogoHero(
   ctx.textBaseline = 'top';
   ctx.fillStyle = '#7dd3fc';
   ctx.font = '700 9px "Press Start 2P", monospace';
-  ctx.fillText('HYPER ORBITAL STRIKER', centerX, ruleY + 8);
+  ctx.fillText('SUPER KHRO-FIGHTER', centerX, ruleY + 8);
   ctx.restore();
 }
 
@@ -225,8 +270,9 @@ function drawTitleShipHangar(
   elapsedTime: number
 ): void {
   const shipSpec = SHIP_SPECS[selectedShipId];
-  const isVertical = selectedOrientation !== 'horizontal';
-  const isDescent = selectedOrientation === 'top-to-bottom';
+  const isTopDown = !isSideScrollOrientation(selectedOrientation);
+  const isReverseHorizontal = isReverseHorizontalOrientation(selectedOrientation);
+  const vectors = getOrientationVectors(selectedOrientation);
   const shipCenterY = topY + hangarHeight * 0.42;
 
   const arrowWidth = 34;
@@ -252,7 +298,7 @@ function drawTitleShipHangar(
     { id: 'ship-next', rect: nextRect, action: { type: 'cycle-ship', direction: 1 } }
   );
 
-  const driftX = Math.sin(elapsedTime * 2.1) * (isVertical ? 8 : 4);
+  const driftX = Math.sin(elapsedTime * 2.1) * (isTopDown ? 8 : 4);
   const driftY = Math.cos(elapsedTime * 2.6) * 4;
   const shipX = centerX + driftX;
   const shipY = shipCenterY + driftY;
@@ -270,14 +316,16 @@ function drawTitleShipHangar(
 
   ctx.save();
   ctx.translate(shipX, shipY);
-  if (isVertical) {
-    ctx.rotate(isDescent ? Math.PI : 0);
+  if (isTopDown) {
+    ctx.rotate(vectors.shipAngle + Math.PI / 2);
+  } else if (isReverseHorizontal) {
+    ctx.scale(-1, 1);
   }
 
-  const strip = isVertical ? atlas.shipsTopDown[selectedShipId] : atlas.ships[selectedShipId];
-  const isHeavyChassis = selectedShipId === 'titan';
-  const drawWidth = isVertical ? (isHeavyChassis ? 58 : 56) : isHeavyChassis ? 66 : 64;
-  const drawHeight = isVertical ? (isHeavyChassis ? 58 : 56) : isHeavyChassis ? 48 : 46;
+  const strip = isTopDown ? atlas.shipsTopDown[selectedShipId] : atlas.ships[selectedShipId];
+  const isHeavyChassis = shipSpec.isHeavyChassis;
+  const drawWidth = isTopDown ? (isHeavyChassis ? 58 : 56) : isHeavyChassis ? 66 : 64;
+  const drawHeight = isTopDown ? (isHeavyChassis ? 58 : 56) : isHeavyChassis ? 48 : 46;
   const isFiringBurst = Math.floor(elapsedTime * 2.4) % 4 === 0;
   const frameIndex = isFiringBurst ? 3 : 0;
 
@@ -338,15 +386,17 @@ function renderTitleScreen(
   const availableHeight = bounds.height - 92;
   const isCompactHeight = availableHeight < 420;
 
-  const logoWidth = Math.min(contentWidth, isCompactHeight ? 216 : 324);
+  const logoWidth = Math.min(contentWidth, isCompactHeight ? 204 : 312);
   const logoHeight = Math.round(logoWidth * (151 / 480));
-  const subtitleHeight = 26;
-  const hangarHeight = isCompactHeight ? 84 : 104;
-  const selectorBlockHeight = 52;
-  const startButtonHeight = isCompactHeight ? 38 : 42;
-  const tutorialButtonHeight = isCompactHeight ? 28 : 32;
+  const subtitleHeight = 24;
+  const hangarHeight = isCompactHeight ? 78 : 98;
+  const optionRowHeight = isCompactHeight ? 24 : 28;
+  const optionRowGap = 5;
+  const selectorBlockHeight = 14 + optionRowHeight * 2 + optionRowGap;
+  const startButtonHeight = isCompactHeight ? 36 : 40;
+  const secondaryButtonHeight = isCompactHeight ? 28 : 32;
   const actionButtonGap = 7;
-  const sectionGap = isCompactHeight ? 8 : 14;
+  const sectionGap = isCompactHeight ? 7 : 12;
 
   const totalStackHeight =
     logoHeight +
@@ -355,9 +405,9 @@ function renderTitleScreen(
     selectorBlockHeight +
     startButtonHeight +
     actionButtonGap +
-    tutorialButtonHeight +
+    secondaryButtonHeight +
     sectionGap * 3;
-  const stackStartY = Math.max(46, 46 + (availableHeight - totalStackHeight) / 2);
+  const stackStartY = Math.max(44, 44 + (availableHeight - totalStackHeight) / 2);
 
   drawTitleLogoHero(ctx, centerX, stackStartY, logoWidth, logoHeight, atlas, elapsedTime);
 
@@ -386,27 +436,31 @@ function renderTitleScreen(
   ctx.fillText('- SELECT STAGE VECTOR -', centerX, selectorLabelY);
   ctx.restore();
 
-  const optionGap = 6;
-  const optionWidth = (contentWidth - optionGap * 2) / 3;
-  const optionY = selectorLabelY + 15;
-  const optionHeight = 34;
-  const useCompactLabels = optionWidth < 104;
+  const optionColumns = 4;
+  const optionGap = 5;
+  const optionWidth = (contentWidth - optionGap * (optionColumns - 1)) / optionColumns;
+  const optionStartY = selectorLabelY + 14;
+  const optionRows = Math.ceil(ORIENTATION_SEQUENCE.length / optionColumns);
 
   for (let index = 0; index < ORIENTATION_SEQUENCE.length; index++) {
     const orientation = ORIENTATION_SEQUENCE[index];
+    const col = index % optionColumns;
+    const row = Math.floor(index / optionColumns);
     const rect: CanvasRect = {
-      x: contentLeft + index * (optionWidth + optionGap),
-      y: optionY,
+      x: contentLeft + col * (optionWidth + optionGap),
+      y: optionStartY + row * (optionRowHeight + optionRowGap),
       width: optionWidth,
-      height: optionHeight,
+      height: optionRowHeight,
     };
     const isSelected = orientation === selectedOrientation;
-    const rawLabel =
-      useCompactLabels && orientation === 'horizontal'
-        ? 'SIDE'
-        : ORIENTATION_LABELS[orientation];
 
-    drawArcadeOptionButton(ctx, rect, rawLabel, isSelected, isRectHovered(rect, pointer));
+    drawArcadeOptionButton(
+      ctx,
+      rect,
+      ORIENTATION_LABELS[orientation],
+      isSelected,
+      isRectHovered(rect, pointer)
+    );
     hitboxes.push({
       id: `orientation-${orientation}`,
       rect,
@@ -414,10 +468,11 @@ function renderTitleScreen(
     });
   }
 
-  const startWidth = Math.min(contentWidth, 300);
+  const gridBottomY = optionStartY + optionRowHeight * optionRows + optionRowGap * (optionRows - 1);
+  const startWidth = Math.min(contentWidth, 316);
   const startRect: CanvasRect = {
     x: centerX - startWidth / 2,
-    y: optionY + optionHeight + sectionGap,
+    y: gridBottomY + sectionGap,
     width: startWidth,
     height: startButtonHeight,
   };
@@ -430,16 +485,35 @@ function renderTitleScreen(
     action: { type: 'start-game' },
   });
 
-  const tutorialRect: CanvasRect = {
+  const secondaryGap = 8;
+  const dailyButtonWidth = Math.round((startWidth - secondaryGap) * 0.56);
+  const tutorialButtonWidth = startWidth - secondaryGap - dailyButtonWidth;
+  const secondaryY = startRect.y + startButtonHeight + actionButtonGap;
+
+  const dailyRect: CanvasRect = {
     x: centerX - startWidth / 2,
-    y: startRect.y + startButtonHeight + actionButtonGap,
-    width: startWidth,
-    height: tutorialButtonHeight,
+    y: secondaryY,
+    width: dailyButtonWidth,
+    height: secondaryButtonHeight,
+  };
+  const dailyLabel = `DAILY #${hud.dailySeed}`;
+  drawArcadeOptionButton(ctx, dailyRect, dailyLabel, true, isRectHovered(dailyRect, pointer));
+  hitboxes.push({
+    id: 'title-daily',
+    rect: dailyRect,
+    action: { type: 'start-daily' },
+  });
+
+  const tutorialRect: CanvasRect = {
+    x: dailyRect.x + dailyButtonWidth + secondaryGap,
+    y: secondaryY,
+    width: tutorialButtonWidth,
+    height: secondaryButtonHeight,
   };
   drawArcadeOptionButton(
     ctx,
     tutorialRect,
-    'FLIGHT TUTORIAL · ITEMS',
+    'TUTORIAL',
     false,
     isRectHovered(tutorialRect, pointer)
   );
@@ -454,9 +528,13 @@ function renderTitleScreen(
   ctx.textBaseline = 'bottom';
 
   const isWideViewport = bounds.width >= 540;
+  const fireKey = formatKeyCodeLabel(hud.controlBindings.fire);
+  const waveKey = formatKeyCodeLabel(hud.controlBindings.wave);
+  const rollKey = formatKeyCodeLabel(hud.controlBindings.barrelRoll);
+  const podKey = formatKeyCodeLabel(hud.controlBindings.forcePod);
   const controlsLine = isWideViewport
-    ? 'DRAG OR WASD TO STEER · SPACE FIRE · SHIFT WAVE · C POD'
-    : 'DRAG ANYWHERE TO STEER · AUTO-FIRE · TAP WAVE';
+    ? `MOVE · ${fireKey} FIRE · ${waveKey}/RMB WAVE · ${rollKey}/DBL-CLICK ROLL · ${podKey} POD`
+    : 'DRAG AUTO-FIRE · DBL-TAP ROLL · TAP WAVE';
   ctx.fillStyle = '#94a3b8';
   ctx.font = '600 9.5px "JetBrains Mono", monospace';
   ctx.fillText(controlsLine, centerX, bounds.height - 30);
@@ -475,10 +553,10 @@ function renderPauseScreen(
   hitboxes: CanvasButtonHitbox[]
 ): void {
   const panelWidth = Math.min(bounds.width - 32, 286);
-  const panelHeight = 232;
+  const panelHeight = 278;
   const panelRect: CanvasRect = {
     x: (bounds.width - panelWidth) / 2,
-    y: Math.max(46, (bounds.height - panelHeight) / 2 + 8),
+    y: Math.max(42, (bounds.height - panelHeight) / 2 + 8),
     width: panelWidth,
     height: panelHeight,
   };
@@ -504,18 +582,532 @@ function renderPauseScreen(
   ctx.fillText('Paused', left, panelRect.y + 36);
 
   const resumeRect: CanvasRect = { x: left, y: panelRect.y + 82, width: innerWidth, height: 36 };
-  const restartRect: CanvasRect = { x: left, y: panelRect.y + 128, width: innerWidth, height: 36 };
-  const menuRect: CanvasRect = { x: left, y: panelRect.y + 174, width: innerWidth, height: 36 };
+  const controlsRect: CanvasRect = { x: left, y: panelRect.y + 128, width: innerWidth, height: 36 };
+  const restartRect: CanvasRect = { x: left, y: panelRect.y + 174, width: innerWidth, height: 36 };
+  const menuRect: CanvasRect = { x: left, y: panelRect.y + 220, width: innerWidth, height: 36 };
 
   drawCanvasButton(ctx, resumeRect, 'Resume', 'primary', isRectHovered(resumeRect, pointer));
+  drawCanvasButton(
+    ctx,
+    controlsRect,
+    'Controls & Keys',
+    'accent-sky',
+    isRectHovered(controlsRect, pointer)
+  );
   drawCanvasButton(ctx, restartRect, 'Restart Run', 'secondary', isRectHovered(restartRect, pointer));
   drawCanvasButton(ctx, menuRect, 'Main Menu', 'ghost', isRectHovered(menuRect, pointer));
 
   hitboxes.push(
     { id: 'pause-resume', rect: resumeRect, action: { type: 'resume' } },
+    { id: 'pause-settings', rect: controlsRect, action: { type: 'open-settings' } },
     { id: 'pause-restart', rect: restartRect, action: { type: 'restart' } },
     { id: 'pause-menu', rect: menuRect, action: { type: 'main-menu' } }
   );
+}
+
+function drawBindingRow(
+  ctx: CanvasRenderingContext2D,
+  rect: CanvasRect,
+  label: string,
+  keyLabel: string,
+  isListening: boolean,
+  hovered: boolean,
+  elapsedTime: number
+): void {
+  const pulse = 0.5 + 0.5 * Math.sin(elapsedTime * 8);
+  ctx.save();
+  ctx.fillStyle = isListening
+    ? `rgba(250, 204, 21, ${0.14 + pulse * 0.12})`
+    : hovered
+      ? 'rgba(56, 189, 248, 0.14)'
+      : 'rgba(15, 23, 42, 0.78)';
+  ctx.strokeStyle = isListening
+    ? '#facc15'
+    : hovered
+      ? '#38bdf8'
+      : 'rgba(51, 65, 85, 0.85)';
+  ctx.lineWidth = isListening ? 1.8 : 1;
+  ctx.beginPath();
+  ctx.roundRect(rect.x, rect.y, rect.width, rect.height, 6);
+  ctx.fill();
+  ctx.stroke();
+
+  const midY = rect.y + rect.height / 2;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = isListening ? '#fef08a' : '#e2e8f0';
+  ctx.font = '600 11px "DM Sans", sans-serif';
+  ctx.fillText(label, rect.x + 10, midY, rect.width - 96);
+
+  const badgeWidth = isListening ? 82 : 68;
+  const badgeHeight = rect.height - 8;
+  const badgeX = rect.x + rect.width - badgeWidth - 5;
+  const badgeY = rect.y + 4;
+  ctx.fillStyle = isListening ? '#facc15' : hovered ? '#0284c7' : '#1e293b';
+  ctx.strokeStyle = isListening ? '#fef9c3' : hovered ? '#7dd3fc' : '#475569';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.roundRect(badgeX, badgeY, badgeWidth, badgeHeight, 4);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.textAlign = 'center';
+  ctx.fillStyle = isListening ? '#090d16' : '#f8fafc';
+  ctx.font = '700 9.5px "JetBrains Mono", monospace';
+  ctx.fillText(
+    isListening ? 'PRESS KEY' : keyLabel,
+    badgeX + badgeWidth / 2,
+    midY + 0.5,
+    badgeWidth - 6
+  );
+  ctx.restore();
+}
+
+function renderSettingsScreen(
+  ctx: CanvasRenderingContext2D,
+  bounds: Bounds,
+  hud: HudSnapshot,
+  pointer: CanvasPointerState,
+  hitboxes: CanvasButtonHitbox[],
+  elapsedTime: number
+): void {
+  const isWideLayout = bounds.width >= 520;
+  const panelWidth = isWideLayout
+    ? Math.min(bounds.width - 32, 540)
+    : Math.min(bounds.width - 24, 344);
+  const panelHeight = isWideLayout
+    ? Math.min(bounds.height - 40, 344)
+    : Math.min(bounds.height - 44, 460);
+  const panelRect: CanvasRect = {
+    x: (bounds.width - panelWidth) / 2,
+    y: Math.max(20, (bounds.height - panelHeight) / 2 + 6),
+    width: panelWidth,
+    height: panelHeight,
+  };
+
+  drawPanel(ctx, panelRect, 'rgba(56, 189, 248, 0.65)');
+
+  const pad = 16;
+  const left = panelRect.x + pad;
+  const innerWidth = panelWidth - pad * 2;
+
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'top';
+  ctx.fillStyle = '#38bdf8';
+  ctx.font = '700 9px "JetBrains Mono", monospace';
+  ctx.fillText('SETTINGS · KEYBOARD & MOUSE', left, panelRect.y + 14);
+
+  ctx.fillStyle = '#f8fafc';
+  ctx.font = '700 20px "Chakra Petch", sans-serif';
+  ctx.fillText('Flight Controls', left, panelRect.y + 27);
+
+  ctx.fillStyle = '#94a3b8';
+  ctx.font = '500 9.5px "JetBrains Mono", monospace';
+  const mouseNote = isWideLayout
+    ? 'MOUSE: DRAG AUTO-FIRE · RMB WAVE · DBL-CLICK ROLL'
+    : 'MOUSE: DRAG AUTO-FIRE · RMB WAVE';
+  ctx.fillText(mouseNote, left, panelRect.y + 52, innerWidth);
+
+  ctx.fillStyle = 'rgba(51, 65, 85, 0.8)';
+  ctx.fillRect(left, panelRect.y + 67, innerWidth, 1);
+
+  const gridTopY = panelRect.y + 75;
+  if (isWideLayout) {
+    const colGap = 12;
+    const colWidth = (innerWidth - colGap) / 2;
+    const rowHeight = 32;
+    const rowGap = 6;
+    const leftCount = 5;
+
+    for (let index = 0; index < CONTROL_ACTION_SPECS.length; index++) {
+      const spec = CONTROL_ACTION_SPECS[index];
+      const isLeftCol = index < leftCount;
+      const colIndex = isLeftCol ? 0 : 1;
+      const rowIndex = isLeftCol ? index : index - leftCount;
+      const rowRect: CanvasRect = {
+        x: left + colIndex * (colWidth + colGap),
+        y: gridTopY + rowIndex * (rowHeight + rowGap),
+        width: colWidth,
+        height: rowHeight,
+      };
+      const isListening = hud.listeningControlAction === spec.id;
+      const keyLabel = formatKeyCodeLabel(hud.controlBindings[spec.id]);
+      drawBindingRow(
+        ctx,
+        rowRect,
+        spec.label,
+        keyLabel,
+        isListening,
+        isRectHovered(rowRect, pointer),
+        elapsedTime
+      );
+      hitboxes.push({
+        id: `rebind-${spec.id}`,
+        rect: rowRect,
+        action: { type: 'start-rebind', controlAction: spec.id },
+      });
+    }
+
+    const tipY = gridTopY + 4 * (rowHeight + rowGap) + 6;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    ctx.fillStyle = '#64748b';
+    ctx.font = '500 9.5px "DM Sans", sans-serif';
+    ctx.fillText(
+      hud.listeningControlAction
+        ? 'Press any key to assign...'
+        : 'Click any binding to assign a custom key.',
+      left + colWidth + colGap + 4,
+      tipY,
+      colWidth - 8
+    );
+  } else {
+    const rowHeight = 30;
+    const rowGap = 5;
+    for (let index = 0; index < CONTROL_ACTION_SPECS.length; index++) {
+      const spec = CONTROL_ACTION_SPECS[index];
+      const rowRect: CanvasRect = {
+        x: left,
+        y: gridTopY + index * (rowHeight + rowGap),
+        width: innerWidth,
+        height: rowHeight,
+      };
+      const isListening = hud.listeningControlAction === spec.id;
+      const keyLabel = formatKeyCodeLabel(hud.controlBindings[spec.id]);
+      drawBindingRow(
+        ctx,
+        rowRect,
+        spec.label,
+        keyLabel,
+        isListening,
+        isRectHovered(rowRect, pointer),
+        elapsedTime
+      );
+      hitboxes.push({
+        id: `rebind-${spec.id}`,
+        rect: rowRect,
+        action: { type: 'start-rebind', controlAction: spec.id },
+      });
+    }
+  }
+
+  const footerY = panelRect.y + panelHeight - 48;
+  ctx.fillStyle = 'rgba(51, 65, 85, 0.8)';
+  ctx.fillRect(left, footerY - 8, innerWidth, 1);
+
+  const btnGap = 8;
+  const presetWidth = Math.floor((innerWidth - btnGap * 2) * 0.31);
+  const doneWidth = innerWidth - presetWidth * 2 - btnGap * 2;
+  const wasdRect: CanvasRect = { x: left, y: footerY, width: presetWidth, height: 34 };
+  const arrowsRect: CanvasRect = {
+    x: left + presetWidth + btnGap,
+    y: footerY,
+    width: presetWidth,
+    height: 34,
+  };
+  const doneRect: CanvasRect = {
+    x: left + (presetWidth + btnGap) * 2,
+    y: footerY,
+    width: doneWidth,
+    height: 34,
+  };
+
+  drawCanvasButton(ctx, wasdRect, 'WASD + J', 'secondary', isRectHovered(wasdRect, pointer));
+  drawCanvasButton(ctx, arrowsRect, 'Arrows + Z', 'secondary', isRectHovered(arrowsRect, pointer));
+  drawCanvasButton(ctx, doneRect, 'Done', 'primary', isRectHovered(doneRect, pointer));
+
+  hitboxes.push(
+    { id: 'settings-preset-wasd', rect: wasdRect, action: { type: 'apply-preset', preset: 'wasd' } },
+    {
+      id: 'settings-preset-arrows',
+      rect: arrowsRect,
+      action: { type: 'apply-preset', preset: 'arrows' },
+    },
+    { id: 'settings-done', rect: doneRect, action: { type: 'close-settings' } }
+  );
+}
+
+function formatSignedDelta(delta: number): string {
+  const sign = delta >= 0 ? '+' : '';
+  return `${sign}${delta.toFixed(2)}`;
+}
+
+function formatDurationClock(totalSeconds: number): string {
+  const safeSeconds = Math.max(0, Math.round(totalSeconds));
+  const minutes = Math.floor(safeSeconds / 60);
+  const seconds = safeSeconds % 60;
+  return `${minutes}:${seconds < 10 ? '0' : ''}${seconds}`;
+}
+
+function resolveTierAccentColor(tier: DifficultyTier): string {
+  if (tier === 'RECRUIT') {
+    return '#34d399';
+  }
+  if (tier === 'STANDARD') {
+    return '#38bdf8';
+  }
+  if (tier === 'VETERAN') {
+    return '#fbbf24';
+  }
+  if (tier === 'ACE') {
+    return '#fb923c';
+  }
+  return '#f43f5e';
+}
+
+function drawKeyValueRow(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  width: number,
+  label: string,
+  value: string,
+  valueColor: string,
+  subLabel?: string
+): void {
+  ctx.textBaseline = 'top';
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#cbd5e1';
+  ctx.font = '500 10.5px "DM Sans", sans-serif';
+  ctx.fillText(label, x, y, width - 66);
+
+  if (subLabel) {
+    ctx.fillStyle = '#64748b';
+    ctx.font = '500 9px "JetBrains Mono", monospace';
+    ctx.fillText(subLabel, x, y + 13, width - 66);
+  }
+
+  ctx.textAlign = 'right';
+  ctx.fillStyle = valueColor;
+  ctx.font = '700 11px "JetBrains Mono", monospace';
+  ctx.fillText(value, x + width, y);
+}
+
+function renderScoreBreakdownColumn(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  width: number,
+  hud: HudSnapshot,
+  summary: StageClearSummary | null
+): number {
+  let cursorY = y;
+
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'top';
+  ctx.fillStyle = '#94a3b8';
+  ctx.font = '700 9px "JetBrains Mono", monospace';
+  ctx.fillText('SCORE BREAKDOWN', x, cursorY);
+  cursorY += 15;
+
+  const combatScore = summary ? summary.combatScore : 0;
+  const turretScore = summary ? summary.turretScore : 0;
+  const bonusScore = summary ? summary.pickupScore + summary.deflectScore : 0;
+  const bossBounty = summary ? summary.bossBounty : 2500 + hud.stageNumber * 1000;
+  const stageTotal = summary ? summary.stageTotalScore : hud.score;
+  const stageKills = summary ? summary.stageEnemiesDefeated : hud.enemiesDefeated;
+  const turretKills = summary ? summary.stageTurretsDestroyed : 0;
+  const pickups = summary ? summary.stagePickupsCollected : 0;
+  const deflects = summary ? summary.stageDeflections : 0;
+
+  drawKeyValueRow(
+    ctx,
+    x,
+    cursorY,
+    width,
+    `Hostiles (${formatLocaleNumber(stageKills)})`,
+    `+${formatLocaleNumber(combatScore)}`,
+    '#f8fafc'
+  );
+  cursorY += 18;
+
+  drawKeyValueRow(
+    ctx,
+    x,
+    cursorY,
+    width,
+    `Boss Turrets (${formatLocaleNumber(turretKills)} × 600)`,
+    `+${formatLocaleNumber(turretScore)}`,
+    '#e2e8f0'
+  );
+  cursorY += 18;
+
+  drawKeyValueRow(
+    ctx,
+    x,
+    cursorY,
+    width,
+    `Pickups (${formatLocaleNumber(pickups)}) & Deflect (${formatLocaleNumber(deflects)})`,
+    `+${formatLocaleNumber(bonusScore)}`,
+    '#7dd3fc'
+  );
+  cursorY += 18;
+
+  drawKeyValueRow(
+    ctx,
+    x,
+    cursorY,
+    width,
+    `Boss Bounty (2,500 + 1k×S${formatLocaleNumber(hud.stageNumber)})`,
+    `+${formatLocaleNumber(bossBounty)}`,
+    '#fde047'
+  );
+  cursorY += 20;
+
+  ctx.fillStyle = 'rgba(51, 65, 85, 0.8)';
+  ctx.fillRect(x, cursorY, width, 1);
+  cursorY += 8;
+
+  drawKeyValueRow(
+    ctx,
+    x,
+    cursorY,
+    width,
+    'Sector Earned',
+    `+${formatLocaleNumber(stageTotal)}`,
+    '#34d399'
+  );
+  cursorY += 19;
+
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'top';
+  ctx.fillStyle = '#94a3b8';
+  ctx.font = '600 10.5px "DM Sans", sans-serif';
+  ctx.fillText('Total Score', x, cursorY + 1);
+
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#fbbf24';
+  ctx.font = '700 14px "JetBrains Mono", monospace';
+  ctx.fillText(formatLocaleNumber(hud.score), x + width, cursorY - 1);
+
+  return cursorY + 20;
+}
+
+function renderDifficultyMathColumn(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  width: number,
+  summary: StageClearSummary | null
+): number {
+  let cursorY = y;
+  const metrics = summary?.performance ?? null;
+
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'top';
+  ctx.fillStyle = '#94a3b8';
+  ctx.font = '700 9px "JetBrains Mono", monospace';
+  ctx.fillText('ADAPTIVE DIFFICULTY MATH', x, cursorY);
+
+  if (metrics) {
+    const tierColor = resolveTierAccentColor(metrics.tier);
+    ctx.textAlign = 'right';
+    ctx.fillStyle = tierColor;
+    ctx.fillText(metrics.tier, x + width, cursorY);
+  }
+  cursorY += 15;
+
+  if (!metrics) {
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#cbd5e1';
+    ctx.font = '500 10.5px "DM Sans", sans-serif';
+    ctx.fillText('Baseline rank calibration active.', x, cursorY);
+    return cursorY + 24;
+  }
+
+  const accColor = metrics.accuracyDelta >= 0 ? '#34d399' : '#fb7185';
+  const ttkColor = metrics.lethalityDelta >= 0 ? '#34d399' : '#fb7185';
+  const survColor = metrics.survivalDelta >= 0 ? '#34d399' : '#fb7185';
+  const netColor = metrics.netDelta >= 0 ? '#fbbf24' : '#38bdf8';
+
+  const hitRatePct = formatLocalePercent(metrics.hitRate);
+  const baseHitPct = formatLocalePercent(BASELINE_HIT_RATE);
+  drawKeyValueRow(
+    ctx,
+    x,
+    cursorY,
+    width,
+    `Hit Rate ${hitRatePct}`,
+    formatSignedDelta(metrics.accuracyDelta),
+    accColor,
+    `${formatLocaleNumber(metrics.shotsHit)}/${formatLocaleNumber(metrics.shotsFired)} vs ${baseHitPct} × 0.34`
+  );
+  cursorY += 27;
+
+  drawKeyValueRow(
+    ctx,
+    x,
+    cursorY,
+    width,
+    `Avg TTK ${metrics.averageTimeToKill.toFixed(1)}s`,
+    formatSignedDelta(metrics.lethalityDelta),
+    ttkColor,
+    `${BASELINE_TIME_TO_KILL.toFixed(1)}s base · ${formatLocaleNumber(metrics.enemiesKilled)} kills × 0.075`
+  );
+  cursorY += 27;
+
+  const deathSummary =
+    metrics.deaths === 0
+      ? `0 deaths (${formatDurationClock(metrics.stageDuration)}) clean`
+      : `${formatLocaleNumber(metrics.deaths)} death · ${metrics.deathsPerMinute.toFixed(1)}/min`;
+  drawKeyValueRow(
+    ctx,
+    x,
+    cursorY,
+    width,
+    'Survival',
+    formatSignedDelta(metrics.survivalDelta),
+    survColor,
+    deathSummary
+  );
+  cursorY += 28;
+
+  ctx.fillStyle = 'rgba(51, 65, 85, 0.8)';
+  ctx.fillRect(x, cursorY, width, 1);
+  cursorY += 7;
+
+  drawKeyValueRow(
+    ctx,
+    x,
+    cursorY,
+    width,
+    `Rank ${metrics.previousRank.toFixed(2)} → ${metrics.newRank.toFixed(2)}`,
+    formatSignedDelta(metrics.netDelta),
+    netColor
+  );
+  cursorY += 17;
+
+  const cellGap = 6;
+  const cellWidth = (width - cellGap * 2) / 3;
+  const scalingStats = [
+    { label: 'SPAWN', value: `${metrics.spawnDensityMultiplier.toFixed(2)}×`, color: '#fbbf24' },
+    { label: 'SPEED', value: `${metrics.enemySpeedMultiplier.toFixed(2)}×`, color: '#38bdf8' },
+    { label: 'FIRE', value: `${metrics.enemyFireRateMultiplier.toFixed(2)}×`, color: '#f472b6' },
+  ];
+
+  for (let index = 0; index < scalingStats.length; index++) {
+    const stat = scalingStats[index];
+    const cellX = x + index * (cellWidth + cellGap);
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+    ctx.strokeStyle = 'rgba(51, 65, 85, 0.8)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.roundRect(cellX, cursorY, cellWidth, 30, 5);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'top';
+    ctx.fillStyle = '#94a3b8';
+    ctx.font = '600 8px "JetBrains Mono", monospace';
+    ctx.fillText(stat.label, cellX + cellWidth / 2, cursorY + 4);
+
+    ctx.fillStyle = stat.color;
+    ctx.font = '700 11px "JetBrains Mono", monospace';
+    ctx.fillText(stat.value, cellX + cellWidth / 2, cursorY + 15);
+  }
+
+  return cursorY + 34;
 }
 
 function renderStageClearScreen(
@@ -525,73 +1117,152 @@ function renderStageClearScreen(
   pointer: CanvasPointerState,
   hitboxes: CanvasButtonHitbox[]
 ): void {
-  const panelWidth = Math.min(bounds.width - 32, 310);
-  const panelHeight = 238;
+  const isWideLayout = bounds.width >= 560;
+  const summary = hud.stageClearSummary;
+  const currentIdx = ORIENTATION_SEQUENCE.indexOf(hud.orientation);
+  const nextOrientation = ORIENTATION_SEQUENCE[(currentIdx + 1) % ORIENTATION_SEQUENCE.length];
+
+  if (isWideLayout) {
+    const panelWidth = Math.min(bounds.width - 32, 576);
+    const panelHeight = Math.min(bounds.height - 48, 304);
+    const panelRect: CanvasRect = {
+      x: (bounds.width - panelWidth) / 2,
+      y: Math.max(40, (bounds.height - panelHeight) / 2 + 10),
+      width: panelWidth,
+      height: panelHeight,
+    };
+
+    drawPanel(ctx, panelRect, 'rgba(16, 185, 129, 0.6)');
+
+    const pad = 18;
+    const left = panelRect.x + pad;
+    const innerWidth = panelWidth - pad * 2;
+
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    ctx.fillStyle = '#34d399';
+    ctx.font = '600 10.5px "DM Sans", sans-serif';
+    ctx.fillText(
+      `Stage ${formatLocaleNumber(hud.stageNumber)} · ${hud.biomeName}`,
+      left,
+      panelRect.y + 14
+    );
+
+    ctx.fillStyle = '#f8fafc';
+    ctx.font = '700 22px "Chakra Petch", sans-serif';
+    ctx.fillText('Sector Cleared', left, panelRect.y + 29);
+
+    ctx.textAlign = 'right';
+    ctx.fillStyle = '#94a3b8';
+    ctx.font = '500 10px "DM Sans", sans-serif';
+    ctx.fillText('Next Stage Vector', left + innerWidth, panelRect.y + 15);
+
+    ctx.fillStyle = '#7dd3fc';
+    ctx.font = '700 12.5px "DM Sans", sans-serif';
+    ctx.fillText(
+      `Stage ${formatLocaleNumber(hud.stageNumber + 1)} · ${ORIENTATION_LABELS[nextOrientation]}`,
+      left + innerWidth,
+      panelRect.y + 31
+    );
+
+    const headerRuleY = panelRect.y + 60;
+    ctx.fillStyle = 'rgba(51, 65, 85, 0.8)';
+    ctx.fillRect(left, headerRuleY, innerWidth, 1);
+
+    const columnGap = 22;
+    const leftColWidth = Math.floor((innerWidth - columnGap) * 0.48);
+    const rightColWidth = innerWidth - columnGap - leftColWidth;
+    const rightColX = left + leftColWidth + columnGap;
+    const bodyY = headerRuleY + 11;
+
+    renderScoreBreakdownColumn(ctx, left, bodyY, leftColWidth, hud, summary);
+
+    ctx.fillStyle = 'rgba(51, 65, 85, 0.65)';
+    ctx.fillRect(left + leftColWidth + columnGap / 2, bodyY, 1, 160);
+
+    renderDifficultyMathColumn(ctx, rightColX, bodyY, rightColWidth, summary);
+
+    const footerY = panelRect.y + panelHeight - 52;
+    ctx.fillStyle = 'rgba(51, 65, 85, 0.8)';
+    ctx.fillRect(left, footerY - 8, innerWidth, 1);
+
+    const nextRect: CanvasRect = {
+      x: left,
+      y: footerY,
+      width: innerWidth,
+      height: 36,
+    };
+    drawCanvasButton(ctx, nextRect, 'Next Stage', 'primary', isRectHovered(nextRect, pointer));
+    hitboxes.push({ id: 'clear-next', rect: nextRect, action: { type: 'next-stage' } });
+    return;
+  }
+
+  const panelWidth = Math.min(bounds.width - 24, 348);
+  const panelHeight = Math.min(bounds.height - 52, 448);
   const panelRect: CanvasRect = {
     x: (bounds.width - panelWidth) / 2,
-    y: Math.max(46, (bounds.height - panelHeight) / 2 + 8),
+    y: Math.max(42, (bounds.height - panelHeight) / 2 + 10),
     width: panelWidth,
     height: panelHeight,
   };
 
-  drawPanel(ctx, panelRect, 'rgba(16, 185, 129, 0.55)');
+  drawPanel(ctx, panelRect, 'rgba(16, 185, 129, 0.6)');
 
-  const pad = 20;
+  const pad = 16;
   const left = panelRect.x + pad;
   const innerWidth = panelWidth - pad * 2;
-  const midX = left + innerWidth / 2;
 
   ctx.textAlign = 'left';
   ctx.textBaseline = 'top';
   ctx.fillStyle = '#34d399';
-  ctx.font = '600 11px "DM Sans", sans-serif';
+  ctx.font = '600 10.5px "DM Sans", sans-serif';
   ctx.fillText(
     `Stage ${formatLocaleNumber(hud.stageNumber)} · ${hud.biomeName}`,
     left,
-    panelRect.y + 18
+    panelRect.y + 14
   );
 
   ctx.fillStyle = '#f8fafc';
-  ctx.font = '700 26px "Chakra Petch", sans-serif';
-  ctx.fillText('Sector Cleared', left, panelRect.y + 36);
+  ctx.font = '700 22px "Chakra Petch", sans-serif';
+  ctx.fillText('Sector Cleared', left, panelRect.y + 29);
+
+  ctx.fillStyle = 'rgba(51, 65, 85, 0.8)';
+  ctx.fillRect(left, panelRect.y + 60, innerWidth, 1);
+
+  const afterScoreY = renderScoreBreakdownColumn(
+    ctx,
+    left,
+    panelRect.y + 69,
+    innerWidth,
+    hud,
+    summary
+  );
 
   ctx.fillStyle = 'rgba(51, 65, 85, 0.75)';
-  ctx.fillRect(left, panelRect.y + 74, innerWidth, 1);
+  ctx.fillRect(left, afterScoreY + 4, innerWidth, 1);
 
+  const afterDiffY = renderDifficultyMathColumn(ctx, left, afterScoreY + 12, innerWidth, summary);
+
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'top';
   ctx.fillStyle = '#94a3b8';
-  ctx.font = '500 10.5px "DM Sans", sans-serif';
-  ctx.fillText('Score', left, panelRect.y + 84);
-  ctx.fillText('Hostiles Destroyed', midX, panelRect.y + 84);
+  ctx.font = '500 10px "DM Sans", sans-serif';
+  ctx.fillText('Next Stage Vector', left, Math.min(afterDiffY + 4, panelRect.y + panelHeight - 76));
 
-  ctx.fillStyle = '#fbbf24';
-  ctx.font = '700 14px "JetBrains Mono", monospace';
-  ctx.fillText(formatLocaleNumber(hud.score), left, panelRect.y + 100);
-
-  ctx.fillStyle = '#f8fafc';
-  ctx.fillText(formatLocaleNumber(hud.enemiesDefeated), midX, panelRect.y + 100);
-
-  const currentIdx = ORIENTATION_SEQUENCE.indexOf(hud.orientation);
-  const nextOrientation = ORIENTATION_SEQUENCE[(currentIdx + 1) % ORIENTATION_SEQUENCE.length];
-  ctx.fillStyle = '#94a3b8';
-  ctx.font = '500 10.5px "DM Sans", sans-serif';
-  ctx.fillText('Next Stage Vector', left, panelRect.y + 128);
-
+  ctx.textAlign = 'right';
   ctx.fillStyle = '#7dd3fc';
-  ctx.font = '600 12.5px "DM Sans", sans-serif';
+  ctx.font = '700 11.5px "DM Sans", sans-serif';
   ctx.fillText(
     `Stage ${formatLocaleNumber(hud.stageNumber + 1)} · ${ORIENTATION_LABELS[nextOrientation]}`,
-    left,
-    panelRect.y + 144
+    left + innerWidth,
+    Math.min(afterDiffY + 3, panelRect.y + panelHeight - 77)
   );
-
-  ctx.fillStyle = 'rgba(51, 65, 85, 0.75)';
-  ctx.fillRect(left, panelRect.y + 168, innerWidth, 1);
 
   const nextRect: CanvasRect = {
     x: left,
-    y: panelRect.y + panelHeight - 54,
+    y: panelRect.y + panelHeight - 50,
     width: innerWidth,
-    height: 38,
+    height: 36,
   };
   drawCanvasButton(ctx, nextRect, 'Next Stage', 'primary', isRectHovered(nextRect, pointer));
   hitboxes.push({ id: 'clear-next', rect: nextRect, action: { type: 'next-stage' } });
@@ -619,17 +1290,20 @@ function renderGameOverScreen(
   const left = panelRect.x + pad;
   const innerWidth = panelWidth - pad * 2;
   const midX = left + innerWidth / 2;
-  const isNewRecord = hud.score > 0 && hud.score >= hud.highScore;
+  const isDailyRun = hud.runMode === 'daily';
+  const displayedBest = isDailyRun ? hud.dailyHighScore : hud.highScore;
+  const isNewRecord = hud.score > 0 && hud.score >= displayedBest;
 
   ctx.textAlign = 'left';
   ctx.textBaseline = 'top';
-  ctx.fillStyle = '#fb7185';
+  ctx.fillStyle = isDailyRun ? '#38bdf8' : '#fb7185';
   ctx.font = '600 11px "DM Sans", sans-serif';
-  ctx.fillText(
-    isNewRecord ? 'New High Score' : `Reached Stage ${formatLocaleNumber(hud.stageNumber)}`,
-    left,
-    panelRect.y + 18
-  );
+  const headerTag = isDailyRun
+    ? `Daily ${hud.dailyDateKey} · Seed #${hud.dailySeed}`
+    : isNewRecord
+      ? 'New High Score'
+      : `Reached Stage ${formatLocaleNumber(hud.stageNumber)}`;
+  ctx.fillText(headerTag, left, panelRect.y + 18);
 
   ctx.fillStyle = '#f8fafc';
   ctx.font = '700 26px "Chakra Petch", sans-serif';
@@ -641,14 +1315,14 @@ function renderGameOverScreen(
   ctx.fillStyle = '#94a3b8';
   ctx.font = '500 10.5px "DM Sans", sans-serif';
   ctx.fillText('Final Score', left, panelRect.y + 84);
-  ctx.fillText('Best Score', midX, panelRect.y + 84);
+  ctx.fillText(isDailyRun ? 'Daily Best' : 'Best Score', midX, panelRect.y + 84);
 
   ctx.fillStyle = '#fbbf24';
   ctx.font = '700 14px "JetBrains Mono", monospace';
   ctx.fillText(formatLocaleNumber(hud.score), left, panelRect.y + 100);
 
   ctx.fillStyle = '#f8fafc';
-  ctx.fillText(formatLocaleNumber(hud.highScore), midX, panelRect.y + 100);
+  ctx.fillText(formatLocaleNumber(displayedBest), midX, panelRect.y + 100);
 
   ctx.fillStyle = '#94a3b8';
   ctx.font = '500 10.5px "DM Sans", sans-serif';

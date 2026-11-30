@@ -1,4 +1,17 @@
-export type StageOrientation = 'horizontal' | 'bottom-to-top' | 'top-to-bottom';
+import type { ControlActionId, ControlBindings } from './controlBindings';
+import type { DifficultyTier, StagePerformanceMetrics } from './difficultyScaler';
+
+export type StageOrientation =
+  | 'horizontal'
+  | 'diagonal-ne'
+  | 'bottom-to-top'
+  | 'diagonal-nw'
+  | 'horizontal-reverse'
+  | 'diagonal-sw'
+  | 'top-to-bottom'
+  | 'diagonal-se';
+
+export type RunMode = 'arcade' | 'daily';
 
 export type GamePhase =
   | 'TITLE_MENU'
@@ -19,7 +32,7 @@ export type TutorialStepId =
 
 export type WeaponKind = 'pulse' | 'spread' | 'laser' | 'homing';
 
-export type ShipId = 'vanguard' | 'valkyrie' | 'titan';
+export type ShipId = 'nighthawk' | 'khrobear' | 'earthcat' | 'thundersaur' | 'firebird';
 
 export type BitDroneKind = 'shield' | 'assault';
 
@@ -40,6 +53,7 @@ export interface ShipSpec {
   startingWeapon: WeaponKind;
   startingLives: number;
   preferredBitKind: BitDroneKind;
+  isHeavyChassis: boolean;
 }
 
 export type PowerUpKind =
@@ -111,6 +125,9 @@ export interface PlayerState {
   invulnerabilityTimer: number;
   hitFlashTimer: number;
   thrusterPhase: number;
+  barrelRollTimer: number;
+  barrelRollCooldown: number;
+  barrelRollDirection: -1 | 1;
   hasForcePod: boolean;
   forcePodAttached: boolean;
   forcePodX: number;
@@ -122,6 +139,7 @@ export interface PlayerState {
 export interface ProjectileEntity {
   active: boolean;
   fromPlayer: boolean;
+  deflected: boolean;
   kind: 'pulse' | 'laser' | 'wave' | 'missile' | 'enemy-orb' | 'enemy-beam' | 'mine';
   x: number;
   y: number;
@@ -264,6 +282,11 @@ export interface StageBlueprint {
   terrainSamples: TerrainSample[];
   waves: WaveEvent[];
   bossName: string;
+  difficultyRank: number;
+  difficultyTier: DifficultyTier;
+  spawnDensityMultiplier: number;
+  enemySpeedMultiplier: number;
+  enemyFireRateMultiplier: number;
 }
 
 export interface InputState {
@@ -281,6 +304,7 @@ export interface InputState {
   chargeHeld: boolean;
   wavePulseRequested: boolean;
   podToggleRequested: boolean;
+  barrelRollRequested: boolean;
 }
 
 export interface TutorialSnapshot {
@@ -295,8 +319,27 @@ export interface TutorialSnapshot {
   featuredItems: PowerUpKind[];
 }
 
+export interface StageClearSummary {
+  stageNumber: number;
+  combatScore: number;
+  turretScore: number;
+  pickupScore: number;
+  deflectScore: number;
+  bossBounty: number;
+  stageTotalScore: number;
+  stageEnemiesDefeated: number;
+  stageTurretsDestroyed: number;
+  stagePickupsCollected: number;
+  stageDeflections: number;
+  performance: StagePerformanceMetrics;
+}
+
 export interface HudSnapshot {
   phase: GamePhase;
+  runMode: RunMode;
+  dailyDateKey: string;
+  dailySeed: number;
+  dailyHighScore: number;
   shipId: ShipId;
   score: number;
   highScore: number;
@@ -322,8 +365,13 @@ export interface HudSnapshot {
   bossPhase: 1 | 2 | 3;
   bossArmored: boolean;
   enemiesDefeated: number;
+  difficultyTier: DifficultyTier;
   soundMuted: boolean;
   tutorial: TutorialSnapshot | null;
+  stageClearSummary: StageClearSummary | null;
+  controlBindings: ControlBindings;
+  settingsOpen: boolean;
+  listeningControlAction: ControlActionId | null;
 }
 
 export interface EngineCallbacks {

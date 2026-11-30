@@ -3,6 +3,10 @@ import {
   BOSS_NAMES,
   ORIENTATION_SEQUENCE,
 } from './constants';
+import {
+  createBaselineDifficultyProfile,
+  type DifficultyProfile,
+} from './difficultyScaler';
 import { createSeededRandom, generateStageSeed } from './random';
 import type {
   StageBlueprint,
@@ -92,11 +96,13 @@ function buildTerrainSamples(
 function buildWaveSchedule(
   stageNumber: number,
   totalLength: number,
-  seed: number
+  seed: number,
+  spawnDensityMultiplier: number
 ): WaveEvent[] {
   const rng = createSeededRandom(seed ^ 0x517cc1b7);
   const waves: WaveEvent[] = [];
-  const waveSpacing = Math.max(200, 290 - stageNumber * 16);
+  const baseSpacing = Math.max(200, 290 - stageNumber * 16);
+  const waveSpacing = Math.max(145, Math.round(baseSpacing / spawnDensityMultiplier));
   const firstWaveDistance = 240;
   const lastWaveDistance = totalLength * 0.88;
   const combatPatterns: WaveEvent['pattern'][] = [
@@ -112,13 +118,16 @@ function buildWaveSchedule(
     const isSupplyMilestone = waveIndex > 0 && waveIndex % 3 === 0;
     const pattern = isSupplyMilestone ? 'supply-run' : rng.pick(combatPatterns);
     const baseCount = pattern === 'carrier-escort' ? 3 : pattern === 'supply-run' ? 2 : 4;
-    const enemyCount = baseCount + Math.min(3, Math.floor(stageNumber / 2));
+    const rawCount = baseCount + Math.min(3, Math.floor(stageNumber / 2));
+    const scaledCount = isSupplyMilestone
+      ? rawCount
+      : Math.max(2, Math.min(9, Math.round(rawCount * spawnDensityMultiplier)));
 
     waves.push({
       triggerDistance: distance,
       spawned: false,
       pattern,
-      enemyCount,
+      enemyCount: scaledCount,
       crossAnchorRatio: rng.range(0.24, 0.76),
     });
 
@@ -131,7 +140,8 @@ function buildWaveSchedule(
 export function generateStageBlueprint(
   stageNumber: number,
   preferredStartOrientation: StageOrientation,
-  customSeed?: number
+  customSeed?: number,
+  difficultyProfile: DifficultyProfile = createBaselineDifficultyProfile()
 ): StageBlueprint {
   const seed = customSeed ?? generateStageSeed(stageNumber);
   const orientation = resolveStageOrientation(stageNumber, preferredStartOrientation);
@@ -151,8 +161,18 @@ export function generateStageBlueprint(
     scrollSpeed,
     segmentSpacing,
     terrainSamples: buildTerrainSamples(stageNumber, totalLength, segmentSpacing, seed),
-    waves: buildWaveSchedule(stageNumber, totalLength, seed),
+    waves: buildWaveSchedule(
+      stageNumber,
+      totalLength,
+      seed,
+      difficultyProfile.spawnDensityMultiplier
+    ),
     bossName: BOSS_NAMES[bossNameIndex],
+    difficultyRank: difficultyProfile.rankLevel,
+    difficultyTier: difficultyProfile.tier,
+    spawnDensityMultiplier: difficultyProfile.spawnDensityMultiplier,
+    enemySpeedMultiplier: difficultyProfile.enemySpeedMultiplier,
+    enemyFireRateMultiplier: difficultyProfile.enemyFireRateMultiplier,
   };
 }
 

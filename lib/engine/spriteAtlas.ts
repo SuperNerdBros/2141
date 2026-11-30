@@ -211,14 +211,18 @@ function loadBiomeTileAtlas(biomeIndex: number): BiomeTileAtlas {
 export function createSpriteAtlas(): SpriteAtlas {
   return {
     ships: {
-      vanguard: loadSpriteStrip('/assets/sprites/ship_vanguard.png', 64, 46, 5, '#38bdf8'),
-      valkyrie: loadSpriteStrip('/assets/sprites/ship_valkyrie.png', 64, 46, 5, '#f43f5e'),
-      titan: loadSpriteStrip('/assets/sprites/ship_titan.png', 66, 48, 5, '#fbbf24'),
+      nighthawk: loadSpriteStrip('/assets/sprites/ship_nighthawk.png', 64, 46, 5, '#a78bfa'),
+      khrobear: loadSpriteStrip('/assets/sprites/ship_khrobear.png', 66, 48, 5, '#38bdf8'),
+      earthcat: loadSpriteStrip('/assets/sprites/ship_earthcat.png', 64, 46, 5, '#34d399'),
+      thundersaur: loadSpriteStrip('/assets/sprites/ship_thundersaur.png', 66, 48, 5, '#facc15'),
+      firebird: loadSpriteStrip('/assets/sprites/ship_firebird.png', 64, 46, 5, '#f97316'),
     },
     shipsTopDown: {
-      vanguard: loadSpriteStrip('/assets/sprites/ship_vanguard_topdown.png', 58, 58, 5, '#38bdf8'),
-      valkyrie: loadSpriteStrip('/assets/sprites/ship_valkyrie_topdown.png', 58, 58, 5, '#f43f5e'),
-      titan: loadSpriteStrip('/assets/sprites/ship_titan_topdown.png', 60, 60, 5, '#fbbf24'),
+      nighthawk: loadSpriteStrip('/assets/sprites/ship_nighthawk_topdown.png', 58, 58, 5, '#a78bfa'),
+      khrobear: loadSpriteStrip('/assets/sprites/ship_khrobear_topdown.png', 60, 60, 5, '#38bdf8'),
+      earthcat: loadSpriteStrip('/assets/sprites/ship_earthcat_topdown.png', 58, 58, 5, '#34d399'),
+      thundersaur: loadSpriteStrip('/assets/sprites/ship_thundersaur_topdown.png', 60, 60, 5, '#facc15'),
+      firebird: loadSpriteStrip('/assets/sprites/ship_firebird_topdown.png', 58, 58, 5, '#f97316'),
     },
     forcePod: loadSpriteStrip('/assets/sprites/force_pod.png', 40, 40, 4, '#f97316'),
     bitShield: loadSpriteStrip('/assets/sprites/bit_shield.png', 36, 36, 4, '#22d3ee'),

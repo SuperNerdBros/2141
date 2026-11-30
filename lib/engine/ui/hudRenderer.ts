@@ -1,5 +1,6 @@
 import { formatLocaleNumber, formatLocalePercent } from '@/lib/utils';
 import { ORIENTATION_LABELS, POWERUP_SHORT_CODES, WEAPON_LABELS } from '../constants';
+import { formatKeyCodeLabel } from '../controlBindings';
 import type { SpriteAtlas } from '../spriteAtlas';
 import type { Bounds, HudSnapshot, TutorialSnapshot } from '../types';
 import {
@@ -67,12 +68,14 @@ export function renderCanvasHud(
   cursorX += Math.max(46, ctx.measureText(formattedScore).width + 14);
 
   if (isWideViewport) {
-    ctx.fillStyle = '#94a3b8';
+    const isDailyRun = hud.runMode === 'daily';
+    ctx.fillStyle = isDailyRun ? '#38bdf8' : '#94a3b8';
     ctx.font = '500 10px "DM Sans", sans-serif';
-    ctx.fillText('Best', cursorX, midY);
-    cursorX += 26;
+    ctx.fillText(isDailyRun ? 'Daily Best' : 'Best', cursorX, midY);
+    cursorX += isDailyRun ? 50 : 26;
 
-    const formattedBest = formatLocaleNumber(hud.highScore);
+    const displayedBest = isDailyRun ? hud.dailyHighScore : hud.highScore;
+    const formattedBest = formatLocaleNumber(displayedBest);
     ctx.fillStyle = '#e2e8f0';
     ctx.font = '700 12px "JetBrains Mono", monospace';
     ctx.fillText(formattedBest, cursorX, midY + 0.5);
@@ -80,7 +83,8 @@ export function renderCanvasHud(
 
     const formattedStage = formatLocaleNumber(hud.stageNumber);
     const formattedWeaponLevel = formatLocaleNumber(hud.weaponLevel);
-    const stageMeta = `Stage ${formattedStage} · ${ORIENTATION_LABELS[hud.orientation]} · ${WEAPON_LABELS[hud.weapon]} Lv.${formattedWeaponLevel}`;
+    const dailyTag = isDailyRun ? `DAILY #${hud.dailySeed} · ` : '';
+    const stageMeta = `${dailyTag}Stage ${formattedStage} · ${ORIENTATION_LABELS[hud.orientation]} · ${WEAPON_LABELS[hud.weapon]} Lv.${formattedWeaponLevel}`;
     ctx.fillStyle = '#94a3b8';
     ctx.font = '500 11px "DM Sans", sans-serif';
     ctx.fillText(stageMeta, cursorX, midY);
@@ -144,15 +148,25 @@ export function renderCanvasHud(
   rightEdge -= livesTextWidth + 24;
 
   if (isWideViewport && isPlaying) {
-    const meterWidth = 74;
+    const meterWidth = 82;
     const meterX = rightEdge - meterWidth;
+    const meterRect: CanvasRect = { x: meterX - 4, y: 3, width: meterWidth + 8, height: 28 };
+    const waveReady = hud.chargeRatio >= 0.45;
+    const meterHovered = waveReady && isRectHovered(meterRect, pointer);
+    if (meterHovered) {
+      ctx.fillStyle = 'rgba(56, 189, 248, 0.18)';
+      ctx.beginPath();
+      ctx.roundRect(meterRect.x, meterRect.y, meterRect.width, meterRect.height, 4);
+      ctx.fill();
+    }
     const wavePercent = formatLocalePercent(hud.chargeRatio);
-    ctx.fillStyle = '#cbd5e1';
-    ctx.font = '500 9px "DM Sans", sans-serif';
+    ctx.fillStyle = waveReady ? '#f8fafc' : '#cbd5e1';
+    ctx.font = '600 9px "DM Sans", sans-serif';
     ctx.textAlign = 'left';
     ctx.fillText('Wave', meterX, 10);
     ctx.font = '700 9px "JetBrains Mono", monospace';
     ctx.textAlign = 'right';
+    ctx.fillStyle = hud.chargeRatio >= 0.98 ? '#fbbf24' : waveReady ? '#38bdf8' : '#94a3b8';
     ctx.fillText(wavePercent, meterX + meterWidth, 10);
     drawMeterBar(
       ctx,
@@ -163,6 +177,12 @@ export function renderCanvasHud(
       hud.chargeRatio,
       hud.chargeRatio >= 0.98 ? '#fbbf24' : '#38bdf8'
     );
+    hitboxes.push({
+      id: 'hud-wave-meter',
+      rect: meterRect,
+      action: { type: 'fire-wave' },
+      disabled: !waveReady,
+    });
   }
 
   if (isPlaying && hud.bossActive) {
@@ -170,7 +190,8 @@ export function renderCanvasHud(
   }
 
   if (isPlaying && !hud.bossActive) {
-    const progressLabel = `${ORIENTATION_LABELS[hud.orientation]} · ${formatLocalePercent(hud.stageProgress)}`;
+    const modePrefix = hud.runMode === 'daily' ? `DAILY #${hud.dailySeed} · ` : '';
+    const progressLabel = `${modePrefix}${ORIENTATION_LABELS[hud.orientation]} · ${formatLocalePercent(hud.stageProgress)}`;
     ctx.fillStyle = 'rgba(203, 213, 225, 0.78)';
     ctx.font = '600 10px "JetBrains Mono", monospace';
     ctx.textAlign = 'left';
@@ -179,7 +200,7 @@ export function renderCanvasHud(
   }
 
   if (isPlaying) {
-    renderTouchActionControls(ctx, width, height, hud, pointer, hitboxes);
+    renderTouchActionControls(ctx, width, height, hud, pointer, hitboxes, elapsedTime);
   }
 
   ctx.restore();
@@ -188,18 +209,30 @@ export function renderCanvasHud(
 function renderBossHealthOverlay(
   ctx: CanvasRenderingContext2D,
   viewportWidth: number,
-  hud: HudSnapshot
+  hud: HudSnapshot,
+  topY = CANVAS_HUD_HEIGHT + 8
 ): void {
   const barWidth = Math.min(viewportWidth - 32, 300);
   const barX = (viewportWidth - barWidth) / 2;
-  const barY = CANVAS_HUD_HEIGHT + 8;
+  const barY = topY;
+  const isTutorialBoss = hud.phase === 'TUTORIAL';
   const phaseLabel = hud.bossPhase === 3 ? 'PH III' : hud.bossPhase === 2 ? 'PH II' : 'PH I';
-  const armorTag = hud.bossArmored ? ' · ARMORED' : '';
+  const statusTag = isTutorialBoss
+    ? hud.bossHealthRatio <= 0.26
+      ? ' · FINISH WITH WAVE'
+      : ' · WAVE WEAKPOINT'
+    : hud.bossArmored
+      ? ' · ARMORED'
+      : '';
   const barColor =
     hud.bossPhase === 3 ? '#e879f9' : hud.bossPhase === 2 ? '#f97316' : '#f43f5e';
 
   ctx.fillStyle = 'rgba(10, 14, 25, 0.88)';
-  ctx.strokeStyle = hud.bossArmored ? 'rgba(56, 189, 248, 0.65)' : 'rgba(244, 63, 94, 0.55)';
+  ctx.strokeStyle = isTutorialBoss
+    ? 'rgba(250, 204, 21, 0.7)'
+    : hud.bossArmored
+      ? 'rgba(56, 189, 248, 0.65)'
+      : 'rgba(244, 63, 94, 0.55)';
   ctx.lineWidth = 1.2;
   ctx.beginPath();
   ctx.roundRect(barX, barY, barWidth, 30, 5);
@@ -210,7 +243,7 @@ function renderBossHealthOverlay(
   ctx.font = '600 10px "DM Sans", sans-serif';
   ctx.textAlign = 'left';
   ctx.textBaseline = 'top';
-  ctx.fillText(`${hud.bossName} · ${phaseLabel}${armorTag}`, barX + 10, barY + 6);
+  ctx.fillText(`${hud.bossName} · ${phaseLabel}${statusTag}`, barX + 10, barY + 6);
 
   ctx.fillStyle = '#fda4af';
   ctx.font = '700 10px "JetBrains Mono", monospace';
@@ -226,29 +259,81 @@ function renderTouchActionControls(
   viewportHeight: number,
   hud: HudSnapshot,
   pointer: CanvasPointerState,
-  hitboxes: CanvasButtonHitbox[]
+  hitboxes: CanvasButtonHitbox[],
+  elapsedTime: number
 ): void {
   const waveReady = hud.chargeRatio >= 0.45;
   const fullCharge = hud.chargeRatio >= 0.98;
-  const waveWidth = 108;
-  const waveHeight = 44;
+  const isWideViewport = viewportWidth >= 540;
+  const waveWidth = isWideViewport ? 148 : 138;
+  const waveHeight = 54;
   const waveRect: CanvasRect = {
-    x: viewportWidth - waveWidth - 12,
-    y: viewportHeight - waveHeight - 12,
+    x: viewportWidth - waveWidth - 14,
+    y: viewportHeight - waveHeight - 14,
     width: waveWidth,
     height: waveHeight,
   };
+  const hovered = isRectHovered(waveRect, pointer);
+  const pulse = 0.5 + 0.5 * Math.sin(elapsedTime * 7);
 
-  const waveLabel = `Wave ${formatLocalePercent(hud.chargeRatio)}`;
-  const waveTone = fullCharge ? 'primary' : waveReady ? 'accent-sky' : 'secondary';
-  drawCanvasButton(
-    ctx,
-    waveRect,
-    waveLabel,
-    waveTone,
-    isRectHovered(waveRect, pointer),
-    !waveReady
-  );
+  ctx.save();
+  if (waveReady) {
+    ctx.shadowColor = fullCharge ? 'rgba(251, 191, 36, 0.5)' : 'rgba(56, 189, 248, 0.45)';
+    ctx.shadowBlur = hovered ? 16 : 8 + pulse * 6;
+  }
+
+  ctx.fillStyle = fullCharge
+    ? hovered
+      ? '#fde047'
+      : '#facc15'
+    : waveReady
+      ? hovered
+        ? '#38bdf8'
+        : '#0284c7'
+      : 'rgba(15, 23, 42, 0.88)';
+  ctx.strokeStyle = fullCharge
+    ? '#fef9c3'
+    : waveReady
+      ? '#bae6fd'
+      : 'rgba(71, 85, 105, 0.85)';
+  ctx.lineWidth = waveReady ? 2 : 1.2;
+  ctx.beginPath();
+  ctx.roundRect(waveRect.x, waveRect.y, waveRect.width, waveRect.height, 8);
+  ctx.fill();
+  ctx.stroke();
+  ctx.shadowBlur = 0;
+
+  const primaryText = fullCharge ? 'WAVE READY!' : waveReady ? 'LAUNCH WAVE' : 'CHARGING WAVE';
+  const chargePercentText = formatLocalePercent(hud.chargeRatio);
+  const waveKeyLabel = formatKeyCodeLabel(hud.controlBindings.wave);
+  const subText = isWideViewport
+    ? `${chargePercentText} · ${waveKeyLabel} / RMB`
+    : `${chargePercentText} · TAP`;
+
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = fullCharge ? '#090d16' : waveReady ? '#f8fafc' : '#94a3b8';
+  ctx.font = '700 12px "Chakra Petch", sans-serif';
+  ctx.fillText(primaryText, waveRect.x + waveRect.width / 2, waveRect.y + 16);
+
+  ctx.fillStyle = fullCharge
+    ? 'rgba(9, 13, 22, 0.82)'
+    : waveReady
+      ? 'rgba(224, 242, 254, 0.92)'
+      : '#64748b';
+  ctx.font = '700 9.5px "JetBrains Mono", monospace';
+  ctx.fillText(subText, waveRect.x + waveRect.width / 2, waveRect.y + 32);
+
+  const barPadding = 12;
+  const barX = waveRect.x + barPadding;
+  const barY = waveRect.y + waveRect.height - 11;
+  const barWidth = waveRect.width - barPadding * 2;
+  ctx.fillStyle = fullCharge ? 'rgba(9, 13, 22, 0.28)' : 'rgba(15, 23, 42, 0.65)';
+  ctx.fillRect(barX, barY, barWidth, 5);
+  ctx.fillStyle = fullCharge ? '#090d16' : waveReady ? '#e0f2fe' : '#38bdf8';
+  ctx.fillRect(barX, barY, barWidth * Math.max(0, Math.min(1, hud.chargeRatio)), 5);
+  ctx.restore();
+
   hitboxes.push({
     id: 'touch-wave',
     rect: waveRect,
@@ -257,11 +342,11 @@ function renderTouchActionControls(
   });
 
   if (hud.hasForcePod) {
-    const podWidth = 92;
-    const podHeight = 44;
+    const podWidth = 96;
+    const podHeight = 54;
     const podRect: CanvasRect = {
-      x: waveRect.x - podWidth - 8,
-      y: viewportHeight - podHeight - 12,
+      x: waveRect.x - podWidth - 10,
+      y: viewportHeight - podHeight - 14,
       width: podWidth,
       height: podHeight,
     };
@@ -369,8 +454,12 @@ function renderTutorialHud(
   ctx.font = '700 9.5px "JetBrains Mono", monospace';
   ctx.fillText(progressText, leftX, 45, maxTextWidth);
 
+  if (!isComplete && hud.bossActive) {
+    renderBossHealthOverlay(ctx, width, hud, TUTORIAL_BANNER_HEIGHT + 8);
+  }
+
   if (!isComplete) {
-    renderTouchActionControls(ctx, width, height, hud, pointer, hitboxes);
+    renderTouchActionControls(ctx, width, height, hud, pointer, hitboxes, elapsedTime);
   }
 
   ctx.restore();

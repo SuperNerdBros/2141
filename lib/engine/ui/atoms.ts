@@ -210,6 +210,36 @@ export function drawPauseGlyph(
   ctx.restore();
 }
 
+export function drawGearGlyph(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  color: string
+): void {
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.fillStyle = color;
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 1.8;
+
+  for (let index = 0; index < 8; index++) {
+    const angle = (index * Math.PI) / 4;
+    ctx.save();
+    ctx.rotate(angle);
+    ctx.fillRect(-1.2, -7.2, 2.4, 2.6);
+    ctx.restore();
+  }
+
+  ctx.beginPath();
+  ctx.arc(0, 0, 4.4, 0, Math.PI * 2);
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.arc(0, 0, 1.5, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+}
+
 export function drawArcadeOptionButton(
   ctx: CanvasRenderingContext2D,
   rect: CanvasRect,
@@ -240,7 +270,12 @@ export function drawArcadeOptionButton(
   ctx.font = '700 8.5px "Press Start 2P", "JetBrains Mono", monospace';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText(label.toUpperCase(), rect.x + rect.width / 2, rect.y + rect.height / 2 + 1);
+  ctx.fillText(
+    label.toUpperCase(),
+    rect.x + rect.width / 2,
+    rect.y + rect.height / 2 + 1,
+    Math.max(16, rect.width - 8)
+  );
   ctx.restore();
 }
 

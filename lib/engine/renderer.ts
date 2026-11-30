@@ -1,4 +1,18 @@
-import { getAxisLengths, getOrientationVectors } from './orientation';
+import {
+  BARREL_ROLL_DEFLECT_RADIUS,
+  BARREL_ROLL_DURATION,
+  ORIENTATION_LABELS,
+  SHIP_SPECS,
+} from './constants';
+import {
+  getAxisLengths,
+  getOrientationVectors,
+  isDiagonalOrientation,
+  isReverseHorizontalOrientation,
+  isSideScrollOrientation,
+  toWorldFromDistance,
+} from './orientation';
+import { ParticleLayer, type ParticleSystem } from './particleSystem';
 import { sampleTerrainThicknessAt } from './proceduralLevel';
 import type { SpriteAnimator } from './spriteAnimator';
 import type { SpriteAtlas } from './spriteAtlas';
@@ -8,7 +22,6 @@ import type {
   EnemyEntity,
   ExplosionEntity,
   HudSnapshot,
-  ParticleEntity,
   PlayerState,
   PowerUpEntity,
   ProjectileEntity,
@@ -38,7 +51,7 @@ export interface RenderSceneState {
   boss: BossEntity;
   projectiles: ProjectileEntity[];
   powerUps: PowerUpEntity[];
-  particles: ParticleEntity[];
+  particleSystem: ParticleSystem;
   explosions: ExplosionEntity[];
   bossWarningTimer: number;
   stageBannerTimer: number;
@@ -72,6 +85,7 @@ export class ArcadeCanvasRenderer {
     this.drawBackdrop(ctx, scene);
     this.drawStarfield(ctx, scene);
     this.drawTerrainCorridor(ctx, scene);
+    scene.particleSystem.renderLayer(ctx, ParticleLayer.Background);
     this.drawPowerUps(ctx, scene);
     this.drawEnemies(ctx, scene);
     this.drawBoss(ctx, scene);
@@ -82,7 +96,7 @@ export class ArcadeCanvasRenderer {
     }
 
     this.drawExplosions(ctx, scene);
-    this.drawParticles(ctx, scene);
+    scene.particleSystem.renderLayer(ctx, ParticleLayer.Foreground);
     this.drawStageBanner(ctx, scene);
     this.drawBossWarning(ctx, scene);
     this.drawScanlines(ctx, width, height);
@@ -187,40 +201,40 @@ export class ArcadeCanvasRenderer {
     const { blueprint, bounds, scrollDistance } = scene;
     const { orientation, palette, biomeIndex } = blueprint;
     const { alongLength, crossLength } = getAxisLengths(orientation, bounds);
+    const vectors = getOrientationVectors(orientation);
+    const isDiagonal = isDiagonalOrientation(orientation);
     const stepSize = 24;
-    const sampleSteps = Math.ceil(alongLength / stepSize) + 2;
+    const alongPad = isDiagonal ? Math.ceil(Math.max(bounds.width, bounds.height) * 0.7) : stepSize;
+    const startStep = -Math.ceil(alongPad / stepSize);
+    const endStep = Math.ceil((alongLength + alongPad) / stepSize);
+    const outerPad = isDiagonal ? Math.max(bounds.width, bounds.height) : 0;
 
-    const isHorizontal = orientation === 'horizontal';
-    const isBottomToTop = orientation === 'bottom-to-top';
+    const mapPoint = (along: number, cross: number): { x: number; y: number } =>
+      toWorldFromDistance(orientation, bounds, along, cross);
 
-    const mapPoint = (along: number, cross: number): { x: number; y: number } => {
-      if (isHorizontal) {
-        return { x: along, y: cross };
-      }
-      if (isBottomToTop) {
-        return { x: cross, y: bounds.height - along };
-      }
-      return { x: cross, y: along };
-    };
-
-    const biomePattern = this.resolveBiomePattern(ctx, biomeIndex);
-    const scrollOffset = -(scrollDistance % 192);
-    const patternTranslateX = isHorizontal ? scrollOffset : 0;
-    const patternTranslateY = isHorizontal
-      ? 0
-      : isBottomToTop
-        ? -scrollOffset
-        : scrollOffset;
+    const safeBiomeIndex = biomeIndex % this.atlas.biomes.length;
+    const biomeAtlas = this.atlas.biomes[safeBiomeIndex];
+    const biomePattern = isDiagonal ? null : this.resolveBiomePattern(ctx, biomeIndex);
+    const patternSpan = isSideScrollOrientation(orientation)
+      ? Math.max(1, biomeAtlas.patternCanvas.width)
+      : Math.max(1, biomeAtlas.patternCanvas.height);
+    const scrollMod = scrollDistance % patternSpan;
+    const patternTranslateX = vectors.scroll.x * scrollMod;
+    const patternTranslateY = vectors.scroll.y * scrollMod;
 
     this.drawSingleWall(
       ctx,
-      sampleSteps,
+      bounds,
+      startStep,
+      endStep,
       stepSize,
       alongLength,
       crossLength,
+      outerPad,
       scrollDistance,
       blueprint,
       true,
+      isDiagonal,
       mapPoint,
       biomePattern,
       patternTranslateX,
@@ -228,13 +242,17 @@ export class ArcadeCanvasRenderer {
     );
     this.drawSingleWall(
       ctx,
-      sampleSteps,
+      bounds,
+      startStep,
+      endStep,
       stepSize,
       alongLength,
       crossLength,
+      outerPad,
       scrollDistance,
       blueprint,
       false,
+      isDiagonal,
       mapPoint,
       biomePattern,
       patternTranslateX,
@@ -243,31 +261,55 @@ export class ArcadeCanvasRenderer {
 
     ctx.lineWidth = 2.5;
     ctx.strokeStyle = palette.wallTrim;
-    this.strokeWallEdge(ctx, sampleSteps, stepSize, scrollDistance, blueprint, true, crossLength, mapPoint);
-    this.strokeWallEdge(ctx, sampleSteps, stepSize, scrollDistance, blueprint, false, crossLength, mapPoint);
+    this.strokeWallEdge(
+      ctx,
+      startStep,
+      endStep,
+      stepSize,
+      scrollDistance,
+      blueprint,
+      true,
+      crossLength,
+      mapPoint
+    );
+    this.strokeWallEdge(
+      ctx,
+      startStep,
+      endStep,
+      stepSize,
+      scrollDistance,
+      blueprint,
+      false,
+      crossLength,
+      mapPoint
+    );
   }
 
   private drawSingleWall(
     ctx: CanvasRenderingContext2D,
-    sampleSteps: number,
+    bounds: Bounds,
+    startStep: number,
+    endStep: number,
     stepSize: number,
     alongLength: number,
     crossLength: number,
+    outerPad: number,
     scrollDistance: number,
     blueprint: StageBlueprint,
     isNearWall: boolean,
+    isDiagonal: boolean,
     mapPoint: (along: number, cross: number) => { x: number; y: number },
     biomePattern: CanvasPattern | null,
     patternOffsetX: number,
     patternOffsetY: number
   ): void {
-    const outerCross = isNearWall ? 0 : crossLength;
+    const outerCross = isNearWall ? -outerPad : crossLength + outerPad;
     ctx.beginPath();
 
-    const startOuter = mapPoint(-stepSize, outerCross);
+    const startOuter = mapPoint(startStep * stepSize, outerCross);
     ctx.moveTo(startOuter.x, startOuter.y);
 
-    for (let index = -1; index <= sampleSteps; index++) {
+    for (let index = startStep; index <= endStep; index++) {
       const along = index * stepSize;
       const worldDistance = Math.max(0, scrollDistance + along);
       const thickness = sampleTerrainThicknessAt(blueprint, worldDistance);
@@ -276,7 +318,7 @@ export class ArcadeCanvasRenderer {
       ctx.lineTo(point.x, point.y);
     }
 
-    const endOuter = mapPoint(alongLength + stepSize, outerCross);
+    const endOuter = mapPoint(endStep * stepSize, outerCross);
     ctx.lineTo(endOuter.x, endOuter.y);
     ctx.closePath();
 
@@ -286,12 +328,27 @@ export class ArcadeCanvasRenderer {
       ctx.translate(patternOffsetX, patternOffsetY);
       ctx.fillStyle = biomePattern;
       ctx.fillRect(
-        -patternOffsetX - 64,
-        -patternOffsetY - 64,
-        alongLength + crossLength + 128,
-        alongLength + crossLength + 128
+        -patternOffsetX - bounds.width,
+        -patternOffsetY - bounds.height,
+        bounds.width * 3,
+        bounds.height * 3
       );
       ctx.restore();
+    } else if (isDiagonal) {
+      const midAlong = alongLength * 0.5;
+      const innerEdge = mapPoint(midAlong, isNearWall ? 28 : crossLength - 28);
+      const deepWall = mapPoint(midAlong, isNearWall ? -120 : crossLength + 120);
+      const armorGradient = ctx.createLinearGradient(
+        innerEdge.x,
+        innerEdge.y,
+        deepWall.x,
+        deepWall.y
+      );
+      armorGradient.addColorStop(0, blueprint.palette.wallHighlight);
+      armorGradient.addColorStop(0.18, blueprint.palette.wallFill);
+      armorGradient.addColorStop(1, blueprint.palette.backgroundTop);
+      ctx.fillStyle = armorGradient;
+      ctx.fill();
     } else {
       ctx.fillStyle = blueprint.palette.wallFill;
       ctx.fill();
@@ -304,7 +361,8 @@ export class ArcadeCanvasRenderer {
 
   private strokeWallEdge(
     ctx: CanvasRenderingContext2D,
-    sampleSteps: number,
+    startStep: number,
+    endStep: number,
     stepSize: number,
     scrollDistance: number,
     blueprint: StageBlueprint,
@@ -314,14 +372,14 @@ export class ArcadeCanvasRenderer {
   ): void {
     ctx.beginPath();
 
-    for (let index = -1; index <= sampleSteps; index++) {
+    for (let index = startStep; index <= endStep; index++) {
       const along = index * stepSize;
       const worldDistance = Math.max(0, scrollDistance + along);
       const thickness = sampleTerrainThicknessAt(blueprint, worldDistance);
       const innerCross = isNearWall ? thickness.near : crossLength - thickness.far;
       const point = mapPoint(along, innerCross);
 
-      if (index === -1) {
+      if (index === startStep) {
         ctx.moveTo(point.x, point.y);
       } else {
         ctx.lineTo(point.x, point.y);
@@ -332,15 +390,28 @@ export class ArcadeCanvasRenderer {
   }
 
   private resolveTopDownRotation(orientation: StageOrientation): number {
-    const isDescent = orientation === 'top-to-bottom';
-    return isDescent ? Math.PI : 0;
+    const vectors = getOrientationVectors(orientation);
+    return vectors.shipAngle + Math.PI / 2;
+  }
+
+  private applyOrientationSpriteTransform(
+    ctx: CanvasRenderingContext2D,
+    orientation: StageOrientation
+  ): void {
+    if (orientation === 'horizontal') {
+      return;
+    }
+    if (isReverseHorizontalOrientation(orientation)) {
+      ctx.scale(-1, 1);
+      return;
+    }
+    ctx.rotate(this.resolveTopDownRotation(orientation));
   }
 
   private drawPlayerAndPod(ctx: CanvasRenderingContext2D, scene: RenderSceneState): void {
     const { player, blueprint, elapsedTime } = scene;
-    const isVerticalStage = blueprint.orientation !== 'horizontal';
+    const isTopDownStage = !isSideScrollOrientation(blueprint.orientation);
     const isDescent = blueprint.orientation === 'top-to-bottom';
-    const vectors = getOrientationVectors(blueprint.orientation);
 
     const isInvulnerable = player.invulnerabilityTimer > 0;
     const blinkHidden = isInvulnerable && Math.floor(elapsedTime * 18) % 2 === 0;
@@ -358,26 +429,45 @@ export class ArcadeCanvasRenderer {
 
     ctx.save();
     ctx.translate(player.x, player.y);
+    this.applyOrientationSpriteTransform(ctx, blueprint.orientation);
 
-    const playerRotation = isVerticalStage
-      ? this.resolveTopDownRotation(blueprint.orientation)
-      : vectors.shipAngle;
-    ctx.rotate(playerRotation);
+    const isBarrelRolling = player.barrelRollTimer > 0;
+    const rollProgress = isBarrelRolling ? 1 - player.barrelRollTimer / BARREL_ROLL_DURATION : 0;
+    const rollSpinAngle = rollProgress * Math.PI * 4 * player.barrelRollDirection;
+    const rollScale = isBarrelRolling ? Math.cos(rollSpinAngle) : 1;
+    const clampedRollScale = isBarrelRolling
+      ? (rollScale >= 0 ? 1 : -1) * Math.max(0.18, Math.abs(rollScale))
+      : 1;
 
-    const playerStrip = isVerticalStage
+    const playerStrip = isTopDownStage
       ? this.atlas.shipsTopDown[player.shipId]
       : this.atlas.ships[player.shipId];
-    const isHeavyChassis = player.shipId === 'titan';
-    const drawWidth = isVerticalStage ? (isHeavyChassis ? 56 : 54) : isHeavyChassis ? 58 : 56;
-    const drawHeight = isVerticalStage ? (isHeavyChassis ? 56 : 54) : isHeavyChassis ? 42 : 40;
+    const isHeavyChassis = SHIP_SPECS[player.shipId].isHeavyChassis;
+    const drawWidth = isTopDownStage ? (isHeavyChassis ? 56 : 54) : isHeavyChassis ? 58 : 56;
+    const drawHeight = isTopDownStage ? (isHeavyChassis ? 56 : 54) : isHeavyChassis ? 42 : 40;
     const frameIndex = this.animator.resolvePlayerFrame(player, isDescent);
-    const shouldFlashWhite = player.hitFlashTimer > 0.14;
+    const shouldFlashWhite =
+      player.hitFlashTimer > 0.14 || (isBarrelRolling && Math.abs(Math.sin(rollSpinAngle)) > 0.88);
+
+    ctx.save();
+    if (isBarrelRolling) {
+      if (isTopDownStage) {
+        ctx.scale(clampedRollScale, 1);
+      } else {
+        ctx.scale(1, clampedRollScale);
+      }
+    }
     this.animator.drawFrame(ctx, playerStrip, frameIndex, drawWidth, drawHeight, shouldFlashWhite);
+    ctx.restore();
+
+    if (isBarrelRolling) {
+      this.drawBarrelRollAura(ctx, rollProgress, player.barrelRollDirection);
+    }
 
     const hasCharge = player.chargeProgress > 0.12;
     if (hasCharge) {
-      const chargeOffsetX = isVerticalStage ? 0 : 26;
-      const chargeOffsetY = isVerticalStage ? -26 : 0;
+      const chargeOffsetX = isTopDownStage ? 0 : 26;
+      const chargeOffsetY = isTopDownStage ? -26 : 0;
       const chargeSize = 18 + player.chargeProgress * 22;
       const chargeFrame = Math.min(3, Math.floor(player.chargeProgress * 4));
       ctx.save();
@@ -410,6 +500,45 @@ export class ArcadeCanvasRenderer {
       ctx.restore();
     }
 
+    ctx.restore();
+  }
+
+  private drawBarrelRollAura(
+    ctx: CanvasRenderingContext2D,
+    rollProgress: number,
+    direction: -1 | 1
+  ): void {
+    const fadeEnvelope = Math.sin(Math.min(1, Math.max(0, rollProgress)) * Math.PI);
+    const spinOffset = rollProgress * Math.PI * 6 * direction;
+
+    ctx.save();
+    ctx.strokeStyle = `rgba(103, 232, 249, ${0.42 + fadeEnvelope * 0.48})`;
+    ctx.lineWidth = 2.6;
+    ctx.beginPath();
+    ctx.arc(0, 0, BARREL_ROLL_DEFLECT_RADIUS, spinOffset, spinOffset + Math.PI * 0.72);
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.arc(
+      0,
+      0,
+      BARREL_ROLL_DEFLECT_RADIUS,
+      spinOffset + Math.PI,
+      spinOffset + Math.PI * 1.72
+    );
+    ctx.stroke();
+
+    ctx.strokeStyle = `rgba(255, 255, 255, ${0.3 + fadeEnvelope * 0.45})`;
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.arc(
+      0,
+      0,
+      BARREL_ROLL_DEFLECT_RADIUS - 5,
+      -spinOffset * 1.2,
+      -spinOffset * 1.2 + Math.PI * 0.9
+    );
+    ctx.stroke();
     ctx.restore();
   }
 
@@ -459,7 +588,11 @@ export class ArcadeCanvasRenderer {
       if (isShieldBit) {
         this.animator.drawFrame(ctx, this.atlas.bitShield, frameIndex, 28, 28, false);
       } else {
-        ctx.rotate(vectors.shipAngle);
+        if (isReverseHorizontalOrientation(orientation)) {
+          ctx.scale(-1, 1);
+        } else {
+          ctx.rotate(vectors.shipAngle);
+        }
         this.animator.drawFrame(ctx, this.atlas.bitAssault, frameIndex, 34, 26, false);
       }
       ctx.restore();
@@ -470,32 +603,30 @@ export class ArcadeCanvasRenderer {
     enemy: EnemyEntity,
     orientation: StageOrientation
   ): { width: number; height: number } {
-    const isVerticalStage = orientation !== 'horizontal';
+    const isTopDownStage = !isSideScrollOrientation(orientation);
 
     if (enemy.kind === 'drone') {
-      return isVerticalStage ? { width: 42, height: 40 } : { width: 42, height: 30 };
+      return isTopDownStage ? { width: 42, height: 40 } : { width: 42, height: 30 };
     }
     if (enemy.kind === 'interceptor') {
-      return isVerticalStage ? { width: 44, height: 42 } : { width: 46, height: 30 };
+      return isTopDownStage ? { width: 44, height: 42 } : { width: 46, height: 30 };
     }
     if (enemy.kind === 'turret') {
-      return isVerticalStage ? { width: 40, height: 42 } : { width: 38, height: 38 };
+      return isTopDownStage ? { width: 40, height: 42 } : { width: 38, height: 38 };
     }
     if (enemy.kind === 'carrier') {
-      return isVerticalStage ? { width: 64, height: 68 } : { width: 68, height: 46 };
+      return isTopDownStage ? { width: 64, height: 68 } : { width: 68, height: 46 };
     }
     if (enemy.kind === 'bomber') {
-      return isVerticalStage ? { width: 50, height: 54 } : { width: 52, height: 42 };
+      return isTopDownStage ? { width: 50, height: 54 } : { width: 52, height: 42 };
     }
     return { width: 34, height: 34 };
   }
 
   private drawEnemies(ctx: CanvasRenderingContext2D, scene: RenderSceneState): void {
     const { orientation } = scene.blueprint;
-    const isVerticalStage = orientation !== 'horizontal';
-    const vectors = getOrientationVectors(orientation);
-    const enemyRegistry = isVerticalStage ? this.atlas.enemiesTopDown : this.atlas.enemies;
-    const verticalRotation = this.resolveTopDownRotation(orientation);
+    const isTopDownStage = !isSideScrollOrientation(orientation);
+    const enemyRegistry = isTopDownStage ? this.atlas.enemiesTopDown : this.atlas.enemies;
     const enemies = scene.enemies;
 
     for (let index = 0; index < enemies.length; index++) {
@@ -513,12 +644,10 @@ export class ArcadeCanvasRenderer {
       ctx.save();
       ctx.translate(enemy.x, enemy.y);
 
-      if (isVerticalStage) {
-        ctx.rotate(verticalRotation);
-      } else if (enemy.kind === 'turret') {
+      if (!isTopDownStage && enemy.kind === 'turret') {
         this.applyHorizontalTurretTransform(ctx, enemy.anchorSide, enemy.x, scene.player.x);
       } else {
-        ctx.rotate(vectors.shipAngle);
+        this.applyOrientationSpriteTransform(ctx, orientation);
       }
 
       this.animator.drawFrame(ctx, strip, frameIndex, width, height, isFlashing);
@@ -554,11 +683,7 @@ export class ArcadeCanvasRenderer {
       return;
     }
 
-    const isVerticalStage = blueprint.orientation !== 'horizontal';
-    const vectors = getOrientationVectors(blueprint.orientation);
-    const bossRotation = isVerticalStage
-      ? this.resolveTopDownRotation(blueprint.orientation)
-      : vectors.shipAngle;
+    const isTopDownStage = !isSideScrollOrientation(blueprint.orientation);
 
     if (boss.beamChargeTimer > 0) {
       this.drawBossBeamTelegraph(ctx, boss, scene.elapsedTime);
@@ -582,10 +707,10 @@ export class ArcadeCanvasRenderer {
 
     ctx.save();
     ctx.translate(boss.x, boss.y);
-    ctx.rotate(bossRotation);
-    const coreStrip = isVerticalStage ? this.atlas.bossCoreTopDown : this.atlas.bossCore;
+    this.applyOrientationSpriteTransform(ctx, blueprint.orientation);
+    const coreStrip = isTopDownStage ? this.atlas.bossCoreTopDown : this.atlas.bossCore;
     const coreWidth = 124;
-    const coreHeight = isVerticalStage ? 120 : 92;
+    const coreHeight = isTopDownStage ? 120 : 92;
     const coreFrame = this.animator.resolveBossCoreFrame(boss);
     this.animator.drawFrame(ctx, coreStrip, coreFrame, coreWidth, coreHeight, boss.hitFlashTimer > 0);
     ctx.restore();
@@ -603,15 +728,15 @@ export class ArcadeCanvasRenderer {
       ctx.restore();
     }
 
-    const turretStrip = isVerticalStage ? this.atlas.bossTurretTopDown : this.atlas.bossTurret;
-    const turretWidth = isVerticalStage ? 44 : 42;
-    const turretHeight = isVerticalStage ? 52 : 38;
+    const turretStrip = isTopDownStage ? this.atlas.bossTurretTopDown : this.atlas.bossTurret;
+    const turretWidth = isTopDownStage ? 44 : 42;
+    const turretHeight = isTopDownStage ? 52 : 38;
 
     for (let index = 0; index < boss.turrets.length; index++) {
       const turret = boss.turrets[index];
       ctx.save();
       ctx.translate(turret.worldX, turret.worldY);
-      ctx.rotate(bossRotation);
+      this.applyOrientationSpriteTransform(ctx, blueprint.orientation);
 
       const turretFrame = this.animator.resolveBossTurretFrame(turret);
       const shouldFlash = !turret.destroyed && turret.hitFlashTimer > 0;
@@ -728,16 +853,24 @@ export class ArcadeCanvasRenderer {
         const frameIndex = this.animator.resolveLoopingFrame('enemy-mine', shot.life);
         ctx.rotate(shot.life * 1.4);
         const mineSize = Math.max(26, shot.radius * 2.8);
-        this.animator.drawFrame(ctx, this.atlas.enemyMine, frameIndex, mineSize, mineSize, false);
+        this.animator.drawFrame(ctx, this.atlas.enemyMine, frameIndex, mineSize, mineSize, shot.deflected);
       } else if (isEnemyOrb) {
         const frameIndex = this.animator.resolveLoopingFrame('enemy-orb', shot.life);
         const orbSize = Math.max(18, shot.radius * 3.2);
-        this.animator.drawFrame(ctx, this.atlas.enemyOrb, frameIndex, orbSize, orbSize, false);
+        this.animator.drawFrame(ctx, this.atlas.enemyOrb, frameIndex, orbSize, orbSize, shot.deflected);
       } else {
         const angle = Math.atan2(shot.vy, shot.vx);
         const frameIndex = this.animator.resolveLoopingFrame('proj-pulse', shot.life);
         ctx.rotate(angle);
         this.animator.drawFrame(ctx, this.atlas.projectilePulse, frameIndex, 30, 18, false);
+      }
+
+      if (shot.deflected) {
+        ctx.strokeStyle = '#67e8f9';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(0, 0, Math.max(9, shot.radius + 3.5), 0, Math.PI * 2);
+        ctx.stroke();
       }
 
       ctx.restore();
@@ -825,25 +958,6 @@ export class ArcadeCanvasRenderer {
     }
   }
 
-  private drawParticles(ctx: CanvasRenderingContext2D, scene: RenderSceneState): void {
-    const particles = scene.particles;
-
-    for (let index = 0; index < particles.length; index++) {
-      const particle = particles[index];
-      const alpha = Math.max(0, particle.life / particle.maxLife);
-      ctx.globalAlpha = alpha;
-      ctx.fillStyle = particle.color;
-      ctx.fillRect(
-        particle.x - particle.size / 2,
-        particle.y - particle.size / 2,
-        particle.size,
-        particle.size
-      );
-    }
-
-    ctx.globalAlpha = 1;
-  }
-
   private drawStageBanner(ctx: CanvasRenderingContext2D, scene: RenderSceneState): void {
     const shouldShowBanner = scene.stageBannerTimer > 0 && scene.showPlayer;
     if (!shouldShowBanner) {
@@ -867,13 +981,15 @@ export class ArcadeCanvasRenderer {
       height * 0.4 - 2
     );
 
-    ctx.fillStyle = '#f59e0b';
+    const vectorLabel = ORIENTATION_LABELS[scene.blueprint.orientation].toUpperCase();
+    const isDailyRun = scene.hud.runMode === 'daily';
+    const bannerSubtitle = isDailyRun
+      ? `DAILY ${scene.hud.dailyDateKey} · SEED #${scene.blueprint.seed} · ${vectorLabel}`
+      : `VECTOR: ${vectorLabel} · SEED #${scene.blueprint.seed}`;
+
+    ctx.fillStyle = isDailyRun ? '#38bdf8' : '#f59e0b';
     ctx.font = '600 12px monospace';
-    ctx.fillText(
-      `VECTOR: ${scene.blueprint.orientation.toUpperCase()}`,
-      width / 2,
-      height * 0.4 + 18
-    );
+    ctx.fillText(bannerSubtitle, width / 2, height * 0.4 + 18);
     ctx.restore();
   }
 
@@ -895,7 +1011,8 @@ export class ArcadeCanvasRenderer {
     ctx.fillStyle = '#fecaca';
     ctx.font = '700 18px sans-serif';
     ctx.textAlign = 'center';
-    ctx.fillText(`WARNING: ${scene.blueprint.bossName.toUpperCase()}`, width / 2, height * 0.42 + 6);
+    const warningBossName = (scene.boss.name || scene.blueprint.bossName).toUpperCase();
+    ctx.fillText(`WARNING: ${warningBossName}`, width / 2, height * 0.42 + 6);
     ctx.restore();
   }
 

@@ -1,4 +1,11 @@
 import { TOUCH_SENSITIVITY } from './constants';
+import {
+  DEFAULT_CONTROL_BINDINGS,
+  isCodeBoundToAnyAction,
+  isCodeMatchingBinding,
+  normalizeBindingCode,
+  type ControlBindings,
+} from './controlBindings';
 import type { Bounds, InputState } from './types';
 import type { CanvasPointerState } from './ui/types';
 
@@ -8,6 +15,9 @@ export interface InputControllerHandlers {
   onConfirmRequested: () => void;
   onUiPointerDown: (logicalX: number, logicalY: number) => boolean;
 }
+
+const DOUBLE_TAP_WINDOW_MS = 320;
+const DOUBLE_TAP_MAX_DISTANCE = 72;
 
 export function createInitialInputState(): InputState {
   return {
@@ -25,17 +35,36 @@ export function createInitialInputState(): InputState {
     chargeHeld: false,
     wavePulseRequested: false,
     podToggleRequested: false,
+    barrelRollRequested: false,
   };
 }
 
 export class InputController {
   private readonly state: InputState;
   private readonly pointer: CanvasPointerState = { x: -1, y: -1, active: false };
+  private bindings: ControlBindings;
+  private rebindCapture: ((code: string) => void) | null = null;
   private canvas: HTMLCanvasElement | null = null;
   private handlers: InputControllerHandlers | null = null;
+  private lastPrimaryTapTime = 0;
+  private lastPrimaryTapX = 0;
+  private lastPrimaryTapY = 0;
 
-  constructor(state: InputState) {
+  constructor(state: InputState, initialBindings: ControlBindings = DEFAULT_CONTROL_BINDINGS) {
     this.state = state;
+    this.bindings = { ...initialBindings };
+  }
+
+  setBindings(bindings: ControlBindings): void {
+    this.bindings = { ...bindings };
+    this.clearKeyboardHoldState();
+  }
+
+  setRebindCapture(callback: ((code: string) => void) | null): void {
+    this.rebindCapture = callback;
+    if (callback) {
+      this.clearKeyboardHoldState();
+    }
   }
 
   attach(canvas: HTMLCanvasElement, handlers: InputControllerHandlers): void {
@@ -48,6 +77,8 @@ export class InputController {
     canvas.addEventListener('pointerup', this.handlePointerEnd, { passive: false });
     canvas.addEventListener('pointercancel', this.handlePointerEnd, { passive: false });
     canvas.addEventListener('pointerleave', this.handlePointerLeave);
+    canvas.addEventListener('contextmenu', this.handleContextMenu);
+    canvas.focus({ preventScroll: true });
 
     window.addEventListener('keydown', this.handleKeyDown);
     window.addEventListener('keyup', this.handleKeyUp);
@@ -61,6 +92,7 @@ export class InputController {
       this.canvas.removeEventListener('pointerup', this.handlePointerEnd);
       this.canvas.removeEventListener('pointercancel', this.handlePointerEnd);
       this.canvas.removeEventListener('pointerleave', this.handlePointerLeave);
+      this.canvas.removeEventListener('contextmenu', this.handleContextMenu);
       this.canvas = null;
     }
 
@@ -81,6 +113,10 @@ export class InputController {
     this.state.podToggleRequested = true;
   }
 
+  triggerBarrelRoll(): void {
+    this.state.barrelRollRequested = true;
+  }
+
   consumePointerDelta(): { dx: number; dy: number } {
     const dx = this.state.accumulatedDeltaX;
     const dy = this.state.accumulatedDeltaY;
@@ -97,6 +133,17 @@ export class InputController {
     this.state.accumulatedDeltaY = 0;
     this.state.wavePulseRequested = false;
     this.state.podToggleRequested = false;
+    this.state.barrelRollRequested = false;
+    this.lastPrimaryTapTime = 0;
+  }
+
+  private clearKeyboardHoldState(): void {
+    this.state.keyUp = false;
+    this.state.keyDown = false;
+    this.state.keyLeft = false;
+    this.state.keyRight = false;
+    this.state.fireHeld = false;
+    this.state.chargeHeld = false;
   }
 
   private getLiveScale(): { scaleX: number; scaleY: number; rect: DOMRect } | null {
@@ -130,13 +177,24 @@ export class InputController {
     };
   }
 
+  private readonly handleContextMenu = (event: MouseEvent): void => {
+    event.preventDefault();
+  };
+
   private readonly handlePointerDown = (event: PointerEvent): void => {
     event.preventDefault();
+    this.canvas?.focus({ preventScroll: true });
 
     const logicalPoint = this.toLogicalPoint(event.clientX, event.clientY);
     this.pointer.x = logicalPoint.x;
     this.pointer.y = logicalPoint.y;
     this.pointer.active = true;
+
+    const isRightClick = event.button === 2;
+    if (isRightClick) {
+      this.state.wavePulseRequested = true;
+      return;
+    }
 
     const consumedByUi = this.handlers
       ? this.handlers.onUiPointerDown(logicalPoint.x, logicalPoint.y)
@@ -149,6 +207,26 @@ export class InputController {
     if (isSecondaryTouch) {
       this.state.wavePulseRequested = true;
       return;
+    }
+
+    const now = performance.now();
+    const tapInterval = now - this.lastPrimaryTapTime;
+    const tapDistance = Math.hypot(
+      logicalPoint.x - this.lastPrimaryTapX,
+      logicalPoint.y - this.lastPrimaryTapY
+    );
+    const isDoubleClick =
+      this.lastPrimaryTapTime > 0 &&
+      tapInterval <= DOUBLE_TAP_WINDOW_MS &&
+      tapDistance <= DOUBLE_TAP_MAX_DISTANCE;
+
+    if (isDoubleClick) {
+      this.state.barrelRollRequested = true;
+      this.lastPrimaryTapTime = 0;
+    } else {
+      this.lastPrimaryTapTime = now;
+      this.lastPrimaryTapX = logicalPoint.x;
+      this.lastPrimaryTapY = logicalPoint.y;
     }
 
     this.state.pointerActive = true;
@@ -219,55 +297,127 @@ export class InputController {
     this.pointer.active = false;
   };
 
-  private readonly handleKeyDown = (event: KeyboardEvent): void => {
-    const keyCode = event.code;
+  private resolveEffectiveCode(event: KeyboardEvent): string {
+    if (event.code && event.code !== 'Unidentified') {
+      return normalizeBindingCode(event.code);
+    }
+    const lower = event.key.toLowerCase();
+    if (lower.length === 1 && lower >= 'a' && lower <= 'z') {
+      return `Key${lower.toUpperCase()}`;
+    }
+    if (lower === ' ') {
+      return 'Space';
+    }
+    if (lower === 'shift') {
+      return 'ShiftLeft';
+    }
+    return event.code;
+  }
 
-    if (keyCode === 'ArrowUp' || keyCode === 'KeyW') {
+  private matchesFallbackArrow(code: string, arrowCode: string): boolean {
+    return code === arrowCode && !isCodeBoundToAnyAction(arrowCode, this.bindings);
+  }
+
+  private readonly handleKeyDown = (event: KeyboardEvent): void => {
+    const code = this.resolveEffectiveCode(event);
+    if (!code || code === 'Unidentified') {
+      return;
+    }
+
+    if (this.rebindCapture) {
+      event.preventDefault();
+      const capture = this.rebindCapture;
+      this.rebindCapture = null;
+      capture(code);
+      return;
+    }
+
+    const isUp =
+      isCodeMatchingBinding(code, this.bindings.moveUp) ||
+      this.matchesFallbackArrow(code, 'ArrowUp');
+    const isDown =
+      isCodeMatchingBinding(code, this.bindings.moveDown) ||
+      this.matchesFallbackArrow(code, 'ArrowDown');
+    const isLeft =
+      isCodeMatchingBinding(code, this.bindings.moveLeft) ||
+      this.matchesFallbackArrow(code, 'ArrowLeft');
+    const isRight =
+      isCodeMatchingBinding(code, this.bindings.moveRight) ||
+      this.matchesFallbackArrow(code, 'ArrowRight');
+    const isFire = isCodeMatchingBinding(code, this.bindings.fire);
+    const isWave = isCodeMatchingBinding(code, this.bindings.wave);
+    const isRoll = isCodeMatchingBinding(code, this.bindings.barrelRoll);
+    const isPod = isCodeMatchingBinding(code, this.bindings.forcePod);
+    const isPause =
+      isCodeMatchingBinding(code, this.bindings.pause) ||
+      (code === 'Escape' && !isCodeBoundToAnyAction('Escape', this.bindings));
+
+    if (isUp) {
       this.state.keyUp = true;
       event.preventDefault();
-    } else if (keyCode === 'ArrowDown' || keyCode === 'KeyS') {
+    } else if (isDown) {
       this.state.keyDown = true;
       event.preventDefault();
-    } else if (keyCode === 'ArrowLeft' || keyCode === 'KeyA') {
+    } else if (isLeft) {
       this.state.keyLeft = true;
       event.preventDefault();
-    } else if (keyCode === 'ArrowRight' || keyCode === 'KeyD') {
+    } else if (isRight) {
       this.state.keyRight = true;
       event.preventDefault();
-    } else if (keyCode === 'Space' || keyCode === 'KeyZ') {
+    } else if (isFire) {
       this.state.fireHeld = true;
       event.preventDefault();
-    } else if (keyCode === 'ShiftLeft' || keyCode === 'ShiftRight' || keyCode === 'KeyX') {
+    } else if (isWave) {
       this.state.chargeHeld = true;
       this.state.wavePulseRequested = true;
       event.preventDefault();
-    } else if (keyCode === 'KeyC' || keyCode === 'KeyE') {
+    } else if (isRoll) {
+      this.state.barrelRollRequested = true;
+      event.preventDefault();
+    } else if (isPod) {
       this.state.podToggleRequested = true;
-    } else if (keyCode === 'Enter') {
-      if (this.handlers) {
-        this.handlers.onConfirmRequested();
-      }
-    } else if (keyCode === 'Escape' || keyCode === 'KeyP') {
+      event.preventDefault();
+    } else if (isPause) {
+      event.preventDefault();
       if (this.handlers) {
         this.handlers.onPauseRequested();
+      }
+    } else if (code === 'Enter') {
+      if (this.handlers) {
+        this.handlers.onConfirmRequested();
       }
     }
   };
 
   private readonly handleKeyUp = (event: KeyboardEvent): void => {
-    const keyCode = event.code;
+    const code = this.resolveEffectiveCode(event);
+    if (!code) {
+      return;
+    }
 
-    if (keyCode === 'ArrowUp' || keyCode === 'KeyW') {
+    if (
+      isCodeMatchingBinding(code, this.bindings.moveUp) ||
+      this.matchesFallbackArrow(code, 'ArrowUp')
+    ) {
       this.state.keyUp = false;
-    } else if (keyCode === 'ArrowDown' || keyCode === 'KeyS') {
+    } else if (
+      isCodeMatchingBinding(code, this.bindings.moveDown) ||
+      this.matchesFallbackArrow(code, 'ArrowDown')
+    ) {
       this.state.keyDown = false;
-    } else if (keyCode === 'ArrowLeft' || keyCode === 'KeyA') {
+    } else if (
+      isCodeMatchingBinding(code, this.bindings.moveLeft) ||
+      this.matchesFallbackArrow(code, 'ArrowLeft')
+    ) {
       this.state.keyLeft = false;
-    } else if (keyCode === 'ArrowRight' || keyCode === 'KeyD') {
+    } else if (
+      isCodeMatchingBinding(code, this.bindings.moveRight) ||
+      this.matchesFallbackArrow(code, 'ArrowRight')
+    ) {
       this.state.keyRight = false;
-    } else if (keyCode === 'Space' || keyCode === 'KeyZ') {
+    } else if (isCodeMatchingBinding(code, this.bindings.fire)) {
       this.state.fireHeld = false;
-    } else if (keyCode === 'ShiftLeft' || keyCode === 'ShiftRight' || keyCode === 'KeyX') {
+    } else if (isCodeMatchingBinding(code, this.bindings.wave)) {
       this.state.chargeHeld = false;
     }
   };
@@ -275,11 +425,6 @@ export class InputController {
   private readonly handleWindowBlur = (): void => {
     this.state.pointerActive = false;
     this.state.pointerId = null;
-    this.state.keyUp = false;
-    this.state.keyDown = false;
-    this.state.keyLeft = false;
-    this.state.keyRight = false;
-    this.state.fireHeld = false;
-    this.state.chargeHeld = false;
+    this.clearKeyboardHoldState();
   };
 }

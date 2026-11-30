@@ -1,5 +1,9 @@
 import { ArcadeAudioSynth } from './audioSynth';
 import {
+  BARREL_ROLL_COOLDOWN,
+  BARREL_ROLL_DEFLECT_RADIUS,
+  BARREL_ROLL_DURATION,
+  DAILY_HIGH_SCORE_STORAGE_KEY,
   ENEMY_SPECS,
   HIGH_SCORE_STORAGE_KEY,
   MAX_BIT_DRONES,
@@ -13,6 +17,18 @@ import {
   SHORT_AXIS_LOGICAL_SIZE,
   WAVE_CHARGE_RATE,
 } from './constants';
+import {
+  applyControlRebind,
+  ARROWS_CONTROL_PRESET,
+  DEFAULT_CONTROL_BINDINGS,
+  readStoredControlBindings,
+  WASD_CONTROL_PRESET,
+  writeStoredControlBindings,
+  type ControlActionId,
+  type ControlBindings,
+  type ControlPresetId,
+} from './controlBindings';
+import type { DifficultyScaler } from './difficultyScaler';
 import { createInitialInputState, InputController } from './inputController';
 import type { ObjectPool } from './objectPool';
 import {
@@ -22,7 +38,14 @@ import {
   toWorldFromDistance,
   toWorldPoint,
 } from './orientation';
+import type { ParticleSystem } from './particleSystem';
 import { generateStageBlueprint, sampleTerrainThicknessAt } from './proceduralLevel';
+import {
+  deriveDailyStageSeed,
+  getDailyDateKey,
+  getDailySeedForDate,
+  resolveDailyStartOrientation,
+} from './random';
 import type { RenderSceneState } from './renderer';
 import type { SpriteAnimator } from './spriteAnimator';
 import {
@@ -44,13 +67,14 @@ import type {
   GamePhase,
   HudSnapshot,
   InputState,
-  ParticleEntity,
   PlayerState,
   PowerUpEntity,
   PowerUpKind,
   ProjectileEntity,
+  RunMode,
   ShipId,
   StageBlueprint,
+  StageClearSummary,
   StageOrientation,
   StarEntity,
 } from './types';
@@ -61,7 +85,6 @@ import type { CanvasButtonHitbox, CanvasUiAction } from './ui/types';
 export interface EntityPools {
   projectiles: ObjectPool<ProjectileEntity>;
   enemies: ObjectPool<EnemyEntity>;
-  particles: ObjectPool<ParticleEntity>;
   explosions: ObjectPool<ExplosionEntity>;
 }
 
@@ -91,11 +114,50 @@ function writeStoredHighScore(score: number): void {
   }
 }
 
+function readStoredDailyHighScore(dateKey: string): number {
+  if (typeof window === 'undefined') {
+    return 0;
+  }
+
+  try {
+    const raw = window.localStorage.getItem(DAILY_HIGH_SCORE_STORAGE_KEY);
+    if (!raw) {
+      return 0;
+    }
+    const parsed = JSON.parse(raw) as { dateKey?: string; score?: number };
+    const isSameDay = parsed.dateKey === dateKey;
+    const storedScore = parsed.score;
+    if (isSameDay && typeof storedScore === 'number' && Number.isFinite(storedScore) && storedScore > 0) {
+      return storedScore;
+    }
+    return 0;
+  } catch {
+    return 0;
+  }
+}
+
+function writeStoredDailyHighScore(dateKey: string, score: number): void {
+  if (typeof window === 'undefined') {
+    return;
+  }
+
+  try {
+    window.localStorage.setItem(
+      DAILY_HIGH_SCORE_STORAGE_KEY,
+      JSON.stringify({ dateKey, score })
+    );
+  } catch {
+    return;
+  }
+}
+
 export class ShootEmUpSimulation {
   private readonly canvas: HTMLCanvasElement;
   private readonly ctx: CanvasRenderingContext2D;
   private readonly pools: EntityPools;
   private readonly animator: SpriteAnimator;
+  private readonly particleSystem: ParticleSystem;
+  private readonly difficultyScaler: DifficultyScaler;
   private readonly audio: ArcadeAudioSynth;
   private readonly inputState: InputState;
   private readonly inputController: InputController;
@@ -103,11 +165,17 @@ export class ShootEmUpSimulation {
 
   private resizeObserver: ResizeObserver | null = null;
   private elapsedTime = 0;
+  private trailAccumulator = 0;
+  private bossBeamDeflectCooldown = 0;
   private nextEntityId = 1;
 
   private phase: GamePhase = 'TITLE_MENU';
+  private runMode: RunMode = 'arcade';
+  private dailyDateKey = getDailyDateKey();
+  private dailySeed = getDailySeedForDate(this.dailyDateKey);
+  private dailyHighScore = 0;
   private preferredStartOrientation: StageOrientation = 'horizontal';
-  private selectedShipId: ShipId = 'vanguard';
+  private selectedShipId: ShipId = 'nighthawk';
   private bounds: Bounds = { width: 746, height: SHORT_AXIS_LOGICAL_SIZE };
   private blueprint: StageBlueprint;
   private scrollDistance = 0;
@@ -118,6 +186,25 @@ export class ShootEmUpSimulation {
   private stageBannerTimer = 0;
   private bossWarningTimer = 0;
   private bossSpawned = false;
+  private stageBossDefeatTimer = 0;
+  private stageBossDefeatGraceTimer = 0;
+  private stageBossDefeatFinaleTriggered = false;
+  private stageBossDefeatX = 0;
+  private stageBossDefeatY = 0;
+  private stageCombatScore = 0;
+  private stageTurretScore = 0;
+  private stagePickupScore = 0;
+  private stageDeflectScore = 0;
+  private stageBossBounty = 0;
+  private stageEnemiesDefeated = 0;
+  private stageTurretsDestroyed = 0;
+  private stagePickupsCollected = 0;
+  private stageDeflections = 0;
+  private lastStageClearSummary: StageClearSummary | null = null;
+
+  private controlBindings: ControlBindings = { ...DEFAULT_CONTROL_BINDINGS };
+  private settingsOpen = false;
+  private listeningControlAction: ControlActionId | null = null;
 
   private player: PlayerState;
   private boss: BossEntity;
@@ -129,21 +216,28 @@ export class ShootEmUpSimulation {
     canvas: HTMLCanvasElement,
     ctx: CanvasRenderingContext2D,
     pools: EntityPools,
-    animator: SpriteAnimator
+    animator: SpriteAnimator,
+    particleSystem: ParticleSystem,
+    difficultyScaler: DifficultyScaler
   ) {
     this.canvas = canvas;
     this.ctx = ctx;
     this.pools = pools;
     this.animator = animator;
+    this.particleSystem = particleSystem;
+    this.difficultyScaler = difficultyScaler;
     this.audio = new ArcadeAudioSynth();
+    this.controlBindings = readStoredControlBindings();
     this.inputState = createInitialInputState();
-    this.inputController = new InputController(this.inputState);
+    this.inputController = new InputController(this.inputState, this.controlBindings);
 
     this.highScore = readStoredHighScore();
+    this.dailyHighScore = readStoredDailyHighScore(this.dailyDateKey);
     this.blueprint = generateStageBlueprint(1, this.preferredStartOrientation);
     this.player = this.createFreshPlayer();
     this.boss = this.createInactiveBoss();
     this.seedStarfield();
+    this.seedStageAmbientDebris();
   }
 
   attachListeners(): void {
@@ -153,7 +247,9 @@ export class ShootEmUpSimulation {
     this.inputController.attach(this.canvas, {
       getLogicalBounds: () => this.bounds,
       onPauseRequested: () => {
-        if (this.phase === 'PLAYING') {
+        if (this.settingsOpen) {
+          this.closeSettings();
+        } else if (this.phase === 'PLAYING') {
           this.pauseGame();
         } else if (this.phase === 'PAUSED') {
           this.resumeGame();
@@ -162,6 +258,9 @@ export class ShootEmUpSimulation {
         }
       },
       onConfirmRequested: () => {
+        if (this.settingsOpen) {
+          return;
+        }
         const isTutorialComplete =
           this.phase === 'TUTORIAL' &&
           getCurrentTutorialStepSpec(this.tutorialState).id === 'complete';
@@ -207,6 +306,8 @@ export class ShootEmUpSimulation {
       this.scrollDistance =
         (this.scrollDistance + this.blueprint.scrollSpeed * 0.55 * dt) %
         (this.blueprint.totalLength * 0.6);
+      this.updateAmbientDebris(dt, 0.55);
+      this.particleSystem.update(dt, this.bounds);
       return;
     }
 
@@ -218,7 +319,8 @@ export class ShootEmUpSimulation {
     if (!isLiveFlight) {
       if (isAftermathPhase) {
         this.screenShake = Math.max(0, this.screenShake - dt * 18);
-        this.updateParticles(dt);
+        this.updateAmbientDebris(dt, 0.35);
+        this.particleSystem.update(dt, this.bounds);
         this.updateExplosions(dt);
       }
       return;
@@ -233,15 +335,35 @@ export class ShootEmUpSimulation {
         (this.scrollDistance + this.blueprint.scrollSpeed * 0.7 * dt) %
         (this.blueprint.totalLength * 0.6);
       this.updatePlayer(dt);
+      this.emitActiveEngineTrails(dt);
       this.updateTutorialDirector(dt);
       this.updateEnemies(dt);
+      this.updateBoss(dt);
       this.updateProjectiles(dt);
       this.updatePowerUps(dt);
-      this.updateParticles(dt);
+      this.updateAmbientDebris(dt, 0.7);
+      this.particleSystem.update(dt, this.bounds);
       this.updateExplosions(dt);
       this.resolveCollisions();
       return;
     }
+
+    const isStageBossDetonating =
+      this.stageBossDefeatTimer > 0 || this.stageBossDefeatGraceTimer > 0;
+    if (isStageBossDetonating) {
+      this.updatePlayer(dt);
+      this.emitActiveEngineTrails(dt);
+      this.updateProjectiles(dt);
+      this.updatePowerUps(dt);
+      this.updateAmbientDebris(dt, 0.35);
+      this.particleSystem.update(dt, this.bounds);
+      this.updateExplosions(dt);
+      this.resolveCollisions();
+      this.updateStageBossDestruction(dt);
+      return;
+    }
+
+    this.difficultyScaler.recordStageTime(dt);
 
     const isApproachingBoss = this.scrollDistance >= this.blueprint.totalLength;
     if (!isApproachingBoss) {
@@ -249,6 +371,7 @@ export class ShootEmUpSimulation {
     }
 
     this.updatePlayer(dt);
+    this.emitActiveEngineTrails(dt);
     this.spawnScheduledWaves();
     this.spawnWallTurrets();
     this.checkBossTrigger();
@@ -256,7 +379,8 @@ export class ShootEmUpSimulation {
     this.updateBoss(dt);
     this.updateProjectiles(dt);
     this.updatePowerUps(dt);
-    this.updateParticles(dt);
+    this.updateAmbientDebris(dt, isApproachingBoss ? 0.45 : 1);
+    this.particleSystem.update(dt, this.bounds);
     this.updateExplosions(dt);
     this.resolveCollisions();
   }
@@ -280,7 +404,7 @@ export class ShootEmUpSimulation {
       boss: this.boss,
       projectiles: this.pools.projectiles.active,
       powerUps: this.powerUps,
-      particles: this.pools.particles.active,
+      particleSystem: this.particleSystem,
       explosions: this.pools.explosions.active,
       bossWarningTimer: this.bossWarningTimer,
       stageBannerTimer: this.stageBannerTimer,
@@ -319,6 +443,7 @@ export class ShootEmUpSimulation {
     if (isOnTitle) {
       this.blueprint = generateStageBlueprint(1, orientation);
       this.resetPlayerPositionForOrientation();
+      this.seedStageAmbientDebris();
     }
   }
 
@@ -343,6 +468,22 @@ export class ShootEmUpSimulation {
     }
 
     this.audio.unlock();
+    this.difficultyScaler.resetForNewRun();
+    this.runMode = 'arcade';
+    this.score = 0;
+    this.enemiesDefeated = 0;
+    this.player = this.createFreshPlayer();
+    this.loadStage(1);
+    this.phase = 'PLAYING';
+  }
+
+  startDailyRun(): void {
+    this.audio.unlock();
+    this.audio.playUiSelect();
+    this.difficultyScaler.resetForNewRun();
+    this.refreshDailySeedMetadata();
+    this.runMode = 'daily';
+    this.preferredStartOrientation = resolveDailyStartOrientation(this.dailySeed);
     this.score = 0;
     this.enemiesDefeated = 0;
     this.player = this.createFreshPlayer();
@@ -353,6 +494,8 @@ export class ShootEmUpSimulation {
   startTutorial(): void {
     this.audio.unlock();
     this.audio.playUiSelect();
+    this.difficultyScaler.resetForNewRun();
+    this.runMode = 'arcade';
     this.score = 0;
     this.enemiesDefeated = 0;
     this.player = this.createFreshPlayer();
@@ -372,10 +515,12 @@ export class ShootEmUpSimulation {
     this.bossWarningTimer = 0;
     this.stageBannerTimer = 0;
     this.screenShake = 0;
+    this.resetStageTelemetry();
+    this.lastStageClearSummary = null;
     this.pools.enemies.releaseAll();
     this.pools.projectiles.releaseAll();
-    this.pools.particles.releaseAll();
     this.pools.explosions.releaseAll();
+    this.seedStageAmbientDebris();
     this.powerUps.length = 0;
     this.boss = this.createInactiveBoss();
     this.phase = 'TUTORIAL';
@@ -403,6 +548,10 @@ export class ShootEmUpSimulation {
     this.tutorialState.collectedShield = false;
     this.tutorialState.podEquipped = false;
     this.tutorialState.podToggled = false;
+    this.tutorialState.bossDefeatTimer = 0;
+    this.tutorialState.bossDefeatFinaleTriggered = false;
+    this.tutorialState.bossDefeatX = 0;
+    this.tutorialState.bossDefeatY = 0;
     this.prepareCurrentTutorialStep();
   }
 
@@ -433,15 +582,17 @@ export class ShootEmUpSimulation {
 
   returnToTitle(): void {
     this.phase = 'TITLE_MENU';
+    this.resetStageTelemetry();
+    this.lastStageClearSummary = null;
     this.pools.enemies.releaseAll();
     this.pools.projectiles.releaseAll();
-    this.pools.particles.releaseAll();
     this.pools.explosions.releaseAll();
     this.powerUps.length = 0;
     this.boss = this.createInactiveBoss();
     this.blueprint = generateStageBlueprint(1, this.preferredStartOrientation);
     this.scrollDistance = 0;
     this.resetPlayerPositionForOrientation();
+    this.seedStageAmbientDebris();
   }
 
   triggerWaveCannon(): void {
@@ -520,6 +671,8 @@ export class ShootEmUpSimulation {
   private dispatchUiAction(action: CanvasUiAction): void {
     if (action.type === 'start-game') {
       this.startNewGame(this.preferredStartOrientation);
+    } else if (action.type === 'start-daily') {
+      this.startDailyRun();
     } else if (action.type === 'start-tutorial') {
       this.startTutorial();
     } else if (action.type === 'tutorial-next-step') {
@@ -533,7 +686,11 @@ export class ShootEmUpSimulation {
     } else if (action.type === 'resume') {
       this.resumeGame();
     } else if (action.type === 'restart') {
-      this.startNewGame(this.preferredStartOrientation);
+      if (this.runMode === 'daily') {
+        this.startDailyRun();
+      } else {
+        this.startNewGame(this.preferredStartOrientation);
+      }
     } else if (action.type === 'main-menu') {
       this.returnToTitle();
     } else if (action.type === 'next-stage') {
@@ -544,7 +701,58 @@ export class ShootEmUpSimulation {
       this.triggerWaveCannon();
     } else if (action.type === 'toggle-pod') {
       this.toggleForcePodLock();
+    } else if (action.type === 'open-settings') {
+      this.openSettings();
+    } else if (action.type === 'close-settings') {
+      this.closeSettings();
+    } else if (action.type === 'start-rebind') {
+      this.beginControlRebind(action.controlAction);
+    } else if (action.type === 'apply-preset') {
+      this.applyControlPreset(action.preset);
+    } else if (action.type === 'reset-controls') {
+      this.applyControlPreset('wasd');
     }
+  }
+
+  private openSettings(): void {
+    this.audio.unlock();
+    this.audio.playUiSelect();
+    this.settingsOpen = true;
+    this.listeningControlAction = null;
+    this.inputController.setRebindCapture(null);
+  }
+
+  private closeSettings(): void {
+    this.audio.playUiSelect();
+    this.settingsOpen = false;
+    this.listeningControlAction = null;
+    this.inputController.setRebindCapture(null);
+  }
+
+  private beginControlRebind(controlAction: ControlActionId): void {
+    this.audio.unlock();
+    this.audio.playUiSelect();
+    this.listeningControlAction = controlAction;
+    this.inputController.setRebindCapture((capturedCode) => {
+      const updated = applyControlRebind(this.controlBindings, controlAction, capturedCode);
+      this.controlBindings = updated;
+      writeStoredControlBindings(updated);
+      this.inputController.setBindings(updated);
+      this.listeningControlAction = null;
+      this.audio.playPowerUp();
+    });
+  }
+
+  private applyControlPreset(preset: ControlPresetId): void {
+    this.audio.unlock();
+    this.audio.playUiSelect();
+    const nextBindings =
+      preset === 'arrows' ? { ...ARROWS_CONTROL_PRESET } : { ...WASD_CONTROL_PRESET };
+    this.controlBindings = nextBindings;
+    writeStoredControlBindings(nextBindings);
+    this.inputController.setBindings(nextBindings);
+    this.listeningControlAction = null;
+    this.inputController.setRebindCapture(null);
   }
 
   private createFreshPlayer(): PlayerState {
@@ -571,6 +779,9 @@ export class ShootEmUpSimulation {
       invulnerabilityTimer: 1.5,
       hitFlashTimer: 0,
       thrusterPhase: 0,
+      barrelRollTimer: 0,
+      barrelRollCooldown: 0,
+      barrelRollDirection: 1,
       hasForcePod: false,
       forcePodAttached: true,
       forcePodX: 130,
@@ -608,8 +819,47 @@ export class ShootEmUpSimulation {
     };
   }
 
+  private refreshDailySeedMetadata(): void {
+    const todayKey = getDailyDateKey();
+    if (todayKey !== this.dailyDateKey) {
+      this.dailyDateKey = todayKey;
+      this.dailySeed = getDailySeedForDate(todayKey);
+      this.dailyHighScore = readStoredDailyHighScore(todayKey);
+    }
+  }
+
+  private resetStageTelemetry(): void {
+    this.stageBossDefeatTimer = 0;
+    this.stageBossDefeatGraceTimer = 0;
+    this.stageBossDefeatFinaleTriggered = false;
+    this.stageBossDefeatX = 0;
+    this.stageBossDefeatY = 0;
+    this.stageCombatScore = 0;
+    this.stageTurretScore = 0;
+    this.stagePickupScore = 0;
+    this.stageDeflectScore = 0;
+    this.stageBossBounty = 0;
+    this.stageEnemiesDefeated = 0;
+    this.stageTurretsDestroyed = 0;
+    this.stagePickupsCollected = 0;
+    this.stageDeflections = 0;
+  }
+
   private loadStage(stageNumber: number): void {
-    this.blueprint = generateStageBlueprint(stageNumber, this.preferredStartOrientation);
+    this.difficultyScaler.beginStage();
+    this.resetStageTelemetry();
+    this.lastStageClearSummary = null;
+    const stageSeed =
+      this.runMode === 'daily'
+        ? deriveDailyStageSeed(this.dailySeed, stageNumber)
+        : undefined;
+    const activeDifficulty = this.difficultyScaler.getProfile();
+    this.blueprint = generateStageBlueprint(
+      stageNumber,
+      this.preferredStartOrientation,
+      stageSeed,
+      activeDifficulty
+    );
     this.scrollDistance = 0;
     this.bossSpawned = false;
     this.bossWarningTimer = 0;
@@ -617,12 +867,15 @@ export class ShootEmUpSimulation {
     this.screenShake = 0;
     this.pools.enemies.releaseAll();
     this.pools.projectiles.releaseAll();
-    this.pools.particles.releaseAll();
     this.pools.explosions.releaseAll();
+    this.seedStageAmbientDebris();
     this.powerUps.length = 0;
     this.boss = this.createInactiveBoss();
     this.player.invulnerabilityTimer = 1.6;
     this.player.chargeProgress = 0;
+    this.player.barrelRollTimer = 0;
+    this.player.barrelRollCooldown = 0;
+    this.bossBeamDeflectCooldown = 0;
     this.resetPlayerPositionForOrientation();
     this.inputController.resetTransientActions();
   }
@@ -630,7 +883,8 @@ export class ShootEmUpSimulation {
   private resetPlayerPositionForOrientation(): void {
     const startPoint = toWorldPoint(this.blueprint.orientation, this.bounds, 0.16, 0.5);
     this.player.x = startPoint.x;
-    this.player.y = Math.max(CANVAS_HUD_HEIGHT + this.player.radius + 8, startPoint.y);
+    this.player.y = startPoint.y;
+    this.clampPlayerInsidePlayfield();
     this.syncForcePodPosition(0.016);
     this.snapBitDronesToPlayer();
   }
@@ -678,6 +932,118 @@ export class ShootEmUpSimulation {
     }
   }
 
+  private seedStageAmbientDebris(): void {
+    const vectors = getOrientationVectors(this.blueprint.orientation);
+    this.particleSystem.clear();
+    this.particleSystem.seedAmbientDebris(
+      this.bounds,
+      vectors.scroll.x,
+      vectors.scroll.y,
+      this.blueprint.palette.starSecondary,
+      this.blueprint.palette.wallTrim,
+      this.blueprint.scrollSpeed
+    );
+  }
+
+  private updateAmbientDebris(dt: number, speedFactor: number): void {
+    const vectors = getOrientationVectors(this.blueprint.orientation);
+    this.particleSystem.emitAmbientDebris(
+      dt,
+      this.bounds,
+      vectors.scroll.x,
+      vectors.scroll.y,
+      this.blueprint.palette.starSecondary,
+      this.blueprint.palette.wallTrim,
+      this.blueprint.scrollSpeed * speedFactor
+    );
+  }
+
+  private emitActiveEngineTrails(dt: number): void {
+    this.trailAccumulator += dt;
+    const emitInterval = 1 / 48;
+    if (this.trailAccumulator < emitInterval) {
+      return;
+    }
+    this.trailAccumulator = Math.min(this.trailAccumulator - emitInterval, emitInterval);
+
+    const player = this.player;
+    const vectors = getOrientationVectors(this.blueprint.orientation);
+    const exhaustX = -vectors.forward.x;
+    const exhaustY = -vectors.forward.y;
+    const shipAccent = SHIP_SPECS[player.shipId].accentColor;
+    const thrustSpeed = 115 + player.speedLevel * 22;
+
+    this.particleSystem.emitEngineTrail(
+      player.x + exhaustX * 15,
+      player.y + exhaustY * 15,
+      exhaustX,
+      exhaustY,
+      shipAccent,
+      '#fef08a',
+      thrustSpeed,
+      3.2,
+      3.4
+    );
+
+    if (player.barrelRollTimer > 0) {
+      const rollProgress = 1 - player.barrelRollTimer / BARREL_ROLL_DURATION;
+      const swirlAngle = rollProgress * Math.PI * 4 * player.barrelRollDirection;
+      const wingSpan = Math.sin(swirlAngle) * 18;
+      this.particleSystem.emitEngineTrail(
+        player.x + vectors.cross.x * wingSpan + exhaustX * 4,
+        player.y + vectors.cross.y * wingSpan + exhaustY * 4,
+        exhaustX,
+        exhaustY,
+        '#38bdf8',
+        '#ffffff',
+        145,
+        2,
+        3
+      );
+      this.particleSystem.emitEngineTrail(
+        player.x - vectors.cross.x * wingSpan + exhaustX * 4,
+        player.y - vectors.cross.y * wingSpan + exhaustY * 4,
+        exhaustX,
+        exhaustY,
+        '#67e8f9',
+        '#ffffff',
+        145,
+        2,
+        2.6
+      );
+    }
+
+    if (player.hasForcePod) {
+      this.particleSystem.emitEngineTrail(
+        player.forcePodX + exhaustX * 9,
+        player.forcePodY + exhaustY * 9,
+        exhaustX,
+        exhaustY,
+        '#f97316',
+        '#fef08a',
+        85,
+        2,
+        2.5
+      );
+    }
+
+    for (let index = 0; index < player.bitDrones.length; index++) {
+      const drone = player.bitDrones[index];
+      const droneTrailColor = drone.kind === 'shield' ? '#22d3ee' : '#fb7185';
+      this.particleSystem.emitEngineTrail(
+        drone.x + exhaustX * 8,
+        drone.y + exhaustY * 8,
+        exhaustX,
+        exhaustY,
+        droneTrailColor,
+        '#ffffff',
+        72,
+        1.5,
+        2.1
+      );
+    }
+  }
+
   private updatePlayer(dt: number): void {
     const player = this.player;
     player.thrusterPhase += dt * 28;
@@ -685,6 +1051,9 @@ export class ShootEmUpSimulation {
     player.hitFlashTimer = Math.max(0, player.hitFlashTimer - dt);
     player.muzzleFlashTimer = Math.max(0, player.muzzleFlashTimer - dt);
     player.fireCooldown = Math.max(0, player.fireCooldown - dt);
+    player.barrelRollTimer = Math.max(0, player.barrelRollTimer - dt);
+    player.barrelRollCooldown = Math.max(0, player.barrelRollCooldown - dt);
+    this.bossBeamDeflectCooldown = Math.max(0, this.bossBeamDeflectCooldown - dt);
 
     const pointerDelta = this.inputController.consumePointerDelta();
     const shipBaseSpeed = SHIP_SPECS[player.shipId].baseSpeed;
@@ -709,7 +1078,19 @@ export class ShootEmUpSimulation {
     this.syncForcePodPosition(dt);
     this.syncBitDronePositions(dt);
 
-    const shouldChargeWave = this.inputState.fireHeld || this.inputState.pointerActive;
+    const wantsBarrelRoll = this.inputState.barrelRollRequested;
+    this.inputState.barrelRollRequested = false;
+    const canStartBarrelRoll = player.barrelRollTimer <= 0 && player.barrelRollCooldown <= 0;
+    if (wantsBarrelRoll && canStartBarrelRoll) {
+      this.startBarrelRoll();
+    }
+
+    const isBossDestructionActive =
+      this.stageBossDefeatTimer > 0 ||
+      this.stageBossDefeatGraceTimer > 0 ||
+      this.tutorialState.bossDefeatTimer > 0;
+    const isFiringInputActive = this.inputState.fireHeld || this.inputState.pointerActive;
+    const shouldChargeWave = !isBossDestructionActive && isFiringInputActive;
     if (shouldChargeWave) {
       const isWaveStep =
         this.phase === 'TUTORIAL' &&
@@ -728,15 +1109,30 @@ export class ShootEmUpSimulation {
     this.inputState.wavePulseRequested = false;
     const hasEnoughCharge = player.chargeProgress >= 0.45;
 
-    if (wantsWavePulse && hasEnoughCharge) {
+    if (wantsWavePulse && hasEnoughCharge && !isBossDestructionActive) {
       this.fireChargedWaveCannon();
     }
 
-    const canFirePrimary =
-      (this.inputState.fireHeld || this.inputState.pointerActive) && player.fireCooldown <= 0;
+    const canFirePrimary = !isBossDestructionActive && isFiringInputActive && player.fireCooldown <= 0;
     if (canFirePrimary) {
       this.firePrimaryWeapon();
     }
+  }
+
+  private startBarrelRoll(): void {
+    const player = this.player;
+    player.barrelRollTimer = BARREL_ROLL_DURATION;
+    player.barrelRollCooldown = BARREL_ROLL_DURATION + BARREL_ROLL_COOLDOWN;
+    player.barrelRollDirection =
+      Math.abs(player.bankAxis) > 0.15
+        ? player.bankAxis >= 0
+          ? 1
+          : -1
+        : player.barrelRollDirection === 1
+          ? -1
+          : 1;
+    this.audio.playBarrelRoll();
+    this.particleSystem.emitWeaponImpact(player.x, player.y, 0, 0, '#38bdf8', 1.15);
   }
 
   private clampPlayerInsidePlayfield(): void {
@@ -765,8 +1161,11 @@ export class ShootEmUpSimulation {
     const worldPoint = toWorldFromDistance(orientation, this.bounds, clampedAlong, clampedCross);
     const topHudMargin = this.phase === 'TUTORIAL' ? TUTORIAL_BANNER_HEIGHT : CANVAS_HUD_HEIGHT;
     const minPlayableY = topHudMargin + this.player.radius + 4;
-    this.player.x = worldPoint.x;
-    this.player.y = Math.max(minPlayableY, worldPoint.y);
+    const maxPlayableY = Math.max(minPlayableY, this.bounds.height - margin);
+    const minPlayableX = margin;
+    const maxPlayableX = Math.max(minPlayableX, this.bounds.width - margin);
+    this.player.x = Math.max(minPlayableX, Math.min(maxPlayableX, worldPoint.x));
+    this.player.y = Math.max(minPlayableY, Math.min(maxPlayableY, worldPoint.y));
 
     const isVulnerableToTerrain =
       hitTerrainWall && this.phase === 'PLAYING' && this.player.invulnerabilityTimer <= 0;
@@ -1032,7 +1431,6 @@ export class ShootEmUpSimulation {
     player.chargeProgress = 0;
     this.screenShake = Math.max(this.screenShake, 4.5);
     this.audio.playWaveCannon();
-    this.recordTutorialWaveFired();
   }
 
   private spawnScheduledWaves(): void {
@@ -1269,6 +1667,64 @@ export class ShootEmUpSimulation {
     this.syncBossTurretPositions();
   }
 
+  private activateTutorialBoss(): void {
+    const { orientation } = this.blueprint;
+    const spawnPoint = toWorldPoint(orientation, this.bounds, 1.16, 0.5);
+    const holdPoint = toWorldPoint(orientation, this.bounds, 0.78, 0.5);
+    const coreHealth = 260;
+    const turretHealth = 140;
+
+    const turretConfigs = [
+      { offsetAlong: -18, offsetCross: -62 },
+      { offsetAlong: -18, offsetCross: 62 },
+    ];
+
+    const turrets: BossTurret[] = turretConfigs.map((config, idx) => ({
+      id: idx + 1,
+      offsetAlong: config.offsetAlong,
+      offsetCross: config.offsetCross,
+      worldX: spawnPoint.x,
+      worldY: spawnPoint.y,
+      radius: 17,
+      health: turretHealth,
+      maxHealth: turretHealth,
+      fireTimer: 1.4 + idx * 0.55,
+      muzzleFlashTimer: 0,
+      hitFlashTimer: 0,
+      destroyed: false,
+    }));
+
+    this.boss = {
+      active: true,
+      name: 'Sim Dreadnought',
+      x: spawnPoint.x,
+      y: spawnPoint.y,
+      targetX: holdPoint.x,
+      targetY: holdPoint.y,
+      radius: 40,
+      health: coreHealth,
+      maxHealth: coreHealth,
+      phase: 1,
+      age: 0,
+      attackTimer: 1.5,
+      attackPatternIndex: 0,
+      spiralBurstsRemaining: 0,
+      spiralTickTimer: 0,
+      spiralAngle: 0,
+      escortCooldown: 99,
+      beamChargeTimer: 0,
+      beamActiveTimer: 0,
+      beamAngle: getOrientationVectors(orientation).shipAngle + Math.PI,
+      beamSweepRate: 0,
+      hitFlashTimer: 0,
+      turrets,
+    };
+
+    this.bossWarningTimer = 1.4;
+    this.audio.playBossWarning();
+    this.syncBossTurretPositions();
+  }
+
   private updateEnemies(dt: number): void {
     const vectors = getOrientationVectors(this.blueprint.orientation);
     const { width, height } = this.bounds;
@@ -1303,28 +1759,53 @@ export class ShootEmUpSimulation {
         continue;
       }
 
+      const speedScale = this.blueprint.enemySpeedMultiplier;
       if (enemy.kind === 'turret') {
         enemy.x += vectors.scroll.x * this.blueprint.scrollSpeed * dt;
         enemy.y += vectors.scroll.y * this.blueprint.scrollSpeed * dt;
       } else if (enemy.kind === 'drone' || enemy.kind === 'supply-pod') {
-        const waveMotion = Math.cos(enemy.age * 3.8 + enemy.phaseOffset) * 76;
-        enemy.x += (vectors.scroll.x * spec.speed + vectors.cross.x * waveMotion) * dt;
-        enemy.y += (vectors.scroll.y * spec.speed + vectors.cross.y * waveMotion) * dt;
+        const waveMotion = Math.cos(enemy.age * 3.8 + enemy.phaseOffset) * 76 * speedScale;
+        const forwardSpeed = spec.speed * speedScale;
+        enemy.x += (vectors.scroll.x * forwardSpeed + vectors.cross.x * waveMotion) * dt;
+        enemy.y += (vectors.scroll.y * forwardSpeed + vectors.cross.y * waveMotion) * dt;
       } else if (enemy.kind === 'interceptor') {
         const toPlayerCross =
           (this.player.x - enemy.x) * vectors.cross.x +
           (this.player.y - enemy.y) * vectors.cross.y;
-        const trackVelocity = Math.max(-135, Math.min(135, toPlayerCross * 2.1));
-        enemy.x += (vectors.scroll.x * spec.speed + vectors.cross.x * trackVelocity) * dt;
-        enemy.y += (vectors.scroll.y * spec.speed + vectors.cross.y * trackVelocity) * dt;
+        const maxTrack = 135 * speedScale;
+        const trackVelocity = Math.max(-maxTrack, Math.min(maxTrack, toPlayerCross * 2.1 * speedScale));
+        const forwardSpeed = spec.speed * speedScale;
+        enemy.x += (vectors.scroll.x * forwardSpeed + vectors.cross.x * trackVelocity) * dt;
+        enemy.y += (vectors.scroll.y * forwardSpeed + vectors.cross.y * trackVelocity) * dt;
       } else if (enemy.kind === 'carrier' || enemy.kind === 'bomber') {
-        const drift = Math.sin(enemy.age * 2.2 + enemy.phaseOffset) * 44;
-        enemy.x += (vectors.scroll.x * spec.speed + vectors.cross.x * drift) * dt;
-        enemy.y += (vectors.scroll.y * spec.speed + vectors.cross.y * drift) * dt;
+        const drift = Math.sin(enemy.age * 2.2 + enemy.phaseOffset) * 44 * speedScale;
+        const forwardSpeed = spec.speed * speedScale;
+        enemy.x += (vectors.scroll.x * forwardSpeed + vectors.cross.x * drift) * dt;
+        enemy.y += (vectors.scroll.y * forwardSpeed + vectors.cross.y * drift) * dt;
       }
 
       const isInsideArena =
         enemy.x > 10 && enemy.x < width - 10 && enemy.y > CANVAS_HUD_HEIGHT && enemy.y < height - 10;
+
+      const hasEngineExhaust =
+        isInsideArena &&
+        (enemy.kind === 'interceptor' || enemy.kind === 'bomber' || enemy.kind === 'carrier');
+      if (hasEngineExhaust && Math.random() < dt * 24) {
+        const exhaustDirX = vectors.forward.x;
+        const exhaustDirY = vectors.forward.y;
+        const exhaustColor = enemy.kind === 'interceptor' ? '#f43f5e' : '#f97316';
+        this.particleSystem.emitEngineTrail(
+          enemy.x + exhaustDirX * (enemy.radius * 0.75),
+          enemy.y + exhaustDirY * (enemy.radius * 0.75),
+          exhaustDirX,
+          exhaustDirY,
+          exhaustColor,
+          '#fef08a',
+          78,
+          2,
+          enemy.kind === 'carrier' ? 3.2 : 2.3
+        );
+      }
 
       if (enemy.fireTimer <= 0 && isInsideArena && enemy.kind !== 'supply-pod') {
         this.fireEnemyAttack(enemy);
@@ -1346,24 +1827,28 @@ export class ShootEmUpSimulation {
   private fireEnemyAttack(enemy: EnemyEntity): void {
     enemy.muzzleFlashTimer = 0.14;
     const angleToPlayer = Math.atan2(this.player.y - enemy.y, this.player.x - enemy.x);
+    const speedScale = this.blueprint.enemySpeedMultiplier;
+    const fireRateScale = this.blueprint.enemyFireRateMultiplier;
 
     if (enemy.kind === 'turret') {
+      const boltSpeed = 190 * speedScale;
       this.spawnProjectile({
         fromPlayer: false,
         kind: 'enemy-orb',
         x: enemy.x,
         y: enemy.y,
-        vx: Math.cos(angleToPlayer) * 190,
-        vy: Math.sin(angleToPlayer) * 190,
+        vx: Math.cos(angleToPlayer) * boltSpeed,
+        vy: Math.sin(angleToPlayer) * boltSpeed,
         radius: 5,
         damage: 1,
         piercing: false,
         maxLife: 4,
         color: '#fb7185',
       });
-      enemy.fireTimer = 1.65;
+      enemy.fireTimer = 1.65 / fireRateScale;
     } else if (enemy.kind === 'carrier') {
       const boltCount = 5;
+      const boltSpeed = 165 * speedScale;
       for (let slot = 0; slot < boltCount; slot++) {
         const angle = angleToPlayer + (slot - 2) * 0.24;
         this.spawnProjectile({
@@ -1371,8 +1856,8 @@ export class ShootEmUpSimulation {
           kind: 'enemy-orb',
           x: enemy.x,
           y: enemy.y,
-          vx: Math.cos(angle) * 165,
-          vy: Math.sin(angle) * 165,
+          vx: Math.cos(angle) * boltSpeed,
+          vy: Math.sin(angle) * boltSpeed,
           radius: 5.5,
           damage: 1,
           piercing: false,
@@ -1380,37 +1865,39 @@ export class ShootEmUpSimulation {
           color: '#f97316',
         });
       }
-      enemy.fireTimer = 2.1;
+      enemy.fireTimer = 2.1 / fireRateScale;
     } else if (enemy.kind === 'bomber') {
+      const mineSpeed = 95 * speedScale;
       this.spawnProjectile({
         fromPlayer: false,
         kind: 'mine',
         x: enemy.x,
         y: enemy.y,
-        vx: Math.cos(angleToPlayer) * 95,
-        vy: Math.sin(angleToPlayer) * 95,
+        vx: Math.cos(angleToPlayer) * mineSpeed,
+        vy: Math.sin(angleToPlayer) * mineSpeed,
         radius: 7,
         damage: 1,
         piercing: false,
         maxLife: 5,
         color: '#facc15',
       });
-      enemy.fireTimer = 1.9;
+      enemy.fireTimer = 1.9 / fireRateScale;
     } else {
+      const boltSpeed = 175 * speedScale;
       this.spawnProjectile({
         fromPlayer: false,
         kind: 'enemy-orb',
         x: enemy.x,
         y: enemy.y,
-        vx: Math.cos(angleToPlayer) * 175,
-        vy: Math.sin(angleToPlayer) * 175,
+        vx: Math.cos(angleToPlayer) * boltSpeed,
+        vy: Math.sin(angleToPlayer) * boltSpeed,
         radius: 4.5,
         damage: 1,
         piercing: false,
         maxLife: 4,
         color: '#f43f5e',
       });
-      enemy.fireTimer = 1.85;
+      enemy.fireTimer = 1.85 / fireRateScale;
     }
   }
 
@@ -1441,17 +1928,25 @@ export class ShootEmUpSimulation {
 
     const vectors = getOrientationVectors(this.blueprint.orientation);
     const { crossLength } = getAxisLengths(this.blueprint.orientation, this.bounds);
+    const isTutorialBoss = this.phase === 'TUTORIAL';
+    const difficultySpeedScale = isTutorialBoss ? 1 : this.blueprint.enemySpeedMultiplier;
     const swayAmplitude = Math.min(112, crossLength * 0.28);
-    const swayFrequency = boss.phase === 3 ? 2.15 : boss.phase === 2 ? 1.55 : 1.15;
+    const baseSwayFrequency = boss.phase === 3 ? 2.15 : boss.phase === 2 ? 1.55 : 1.15;
+    const swayFrequency = baseSwayFrequency * (0.85 + difficultySpeedScale * 0.15);
     const swayOffset = Math.sin(boss.age * swayFrequency) * swayAmplitude;
 
     const surgeAmplitude = boss.phase === 3 ? 0.08 : boss.phase === 2 ? 0.055 : 0.035;
     const alongRatio = 0.77 - Math.sin(boss.age * (swayFrequency * 0.65)) * surgeAmplitude;
     const anchorPoint = toWorldPoint(this.blueprint.orientation, this.bounds, alongRatio, 0.5);
-    boss.targetX = anchorPoint.x + vectors.cross.x * swayOffset;
-    boss.targetY = Math.max(CANVAS_HUD_HEIGHT + 64, anchorPoint.y + vectors.cross.y * swayOffset);
+    const topHudMargin =
+      isTutorialBoss ? TUTORIAL_BANNER_HEIGHT + 64 : CANVAS_HUD_HEIGHT + 64;
+    const minBossX = 52;
+    const maxBossX = Math.max(minBossX, this.bounds.width - 52);
+    const maxBossY = Math.max(topHudMargin, this.bounds.height - 64);
+    boss.targetX = Math.max(minBossX, Math.min(maxBossX, anchorPoint.x + vectors.cross.x * swayOffset));
+    boss.targetY = Math.max(topHudMargin, Math.min(maxBossY, anchorPoint.y + vectors.cross.y * swayOffset));
 
-    const moveResponsiveness = boss.phase === 3 ? 3.8 : boss.phase === 2 ? 3.1 : 2.6;
+    const moveResponsiveness = (boss.phase === 3 ? 3.8 : boss.phase === 2 ? 3.1 : 2.6) * difficultySpeedScale;
     const easing = Math.min(1, dt * moveResponsiveness);
     boss.x += (boss.targetX - boss.x) * easing;
     boss.y += (boss.targetY - boss.y) * easing;
@@ -1472,8 +1967,9 @@ export class ShootEmUpSimulation {
     this.audio.playBossWarning();
     this.spawnSpriteExplosion('shrapnel', boss.x - 24, boss.y - 16, 78);
     this.spawnSpriteExplosion('plasma-magenta', boss.x + 22, boss.y + 16, 82, 0.07);
-    this.fireBossRadialRing(phase === 3 ? 16 : 12, 210 + phase * 18, '#e879f9');
-    boss.attackTimer = 0.45;
+    const isTutorialBoss = this.phase === 'TUTORIAL';
+    this.fireBossRadialRing(isTutorialBoss ? 8 : phase === 3 ? 16 : 12, isTutorialBoss ? 165 : 210 + phase * 18, '#e879f9');
+    boss.attackTimer = isTutorialBoss ? 1.2 : 0.45;
   }
 
   private syncBossTurretPositions(): void {
@@ -1495,8 +1991,13 @@ export class ShootEmUpSimulation {
 
   private updateBossTurrets(dt: number): void {
     const turrets = this.boss.turrets;
+    const isTutorialBoss = this.phase === 'TUTORIAL';
     const stageBoost = Math.min(0.25, (this.blueprint.stageNumber - 1) * 0.06);
-    const shotSpeed = 225 + this.boss.phase * 18 + (this.blueprint.stageNumber - 1) * 14;
+    const speedScale = isTutorialBoss ? 1 : this.blueprint.enemySpeedMultiplier;
+    const fireRateScale = isTutorialBoss ? 1 : this.blueprint.enemyFireRateMultiplier;
+    const shotSpeed = isTutorialBoss
+      ? 165
+      : (225 + this.boss.phase * 18 + (this.blueprint.stageNumber - 1) * 14) * speedScale;
 
     for (let index = 0; index < turrets.length; index++) {
       const turret = turrets[index];
@@ -1511,8 +2012,9 @@ export class ShootEmUpSimulation {
       if (turret.fireTimer <= 0) {
         turret.muzzleFlashTimer = 0.16;
         const aimAngle = Math.atan2(this.player.y - turret.worldY, this.player.x - turret.worldX);
-        const fan =
-          this.boss.phase === 3
+        const fan = isTutorialBoss
+          ? [0]
+          : this.boss.phase === 3
             ? [-0.32, -0.16, 0, 0.16, 0.32]
             : this.boss.phase === 2
               ? [-0.22, 0, 0.22]
@@ -1535,15 +2037,41 @@ export class ShootEmUpSimulation {
           });
         }
 
-        const baseCooldown = this.boss.phase === 3 ? 0.78 : this.boss.phase === 2 ? 0.98 : 1.18;
-        turret.fireTimer = Math.max(0.55, baseCooldown - stageBoost);
+        const baseCooldown = isTutorialBoss
+          ? 1.65
+          : this.boss.phase === 3
+            ? 0.78
+            : this.boss.phase === 2
+              ? 0.98
+              : 1.18;
+        turret.fireTimer = Math.max(0.48, (baseCooldown - stageBoost) / fireRateScale);
       }
     }
   }
 
   private updateBossCoreAttacks(dt: number): void {
     const boss = this.boss;
+    const isTutorialBoss = this.phase === 'TUTORIAL';
     const stageSpeedBonus = (this.blueprint.stageNumber - 1) * 14;
+    const speedScale = isTutorialBoss ? 1 : this.blueprint.enemySpeedMultiplier;
+    const fireRateScale = isTutorialBoss ? 1 : this.blueprint.enemyFireRateMultiplier;
+
+    if (isTutorialBoss) {
+      boss.attackTimer -= dt;
+      if (boss.attackTimer > 0) {
+        return;
+      }
+
+      const useSpread = boss.attackPatternIndex % 2 === 0;
+      boss.attackPatternIndex++;
+      if (useSpread) {
+        this.fireBossAimedSpread(3, 175, '#fb7185');
+      } else {
+        this.fireBossRadialRing(8, 155, '#f43f5e', boss.age * 0.7);
+      }
+      boss.attackTimer = 1.65;
+      return;
+    }
 
     if (boss.beamChargeTimer > 0) {
       boss.beamChargeTimer -= dt;
@@ -1563,7 +2091,7 @@ export class ShootEmUpSimulation {
       const isEnragedSweepPulse =
         boss.phase === 3 && Math.floor((boss.beamActiveTimer + dt) * 3) !== Math.floor(boss.beamActiveTimer * 3);
       if (isEnragedSweepPulse) {
-        this.fireBossAimedSpread(3, 230 + stageSpeedBonus, '#f43f5e');
+        this.fireBossAimedSpread(3, (230 + stageSpeedBonus) * speedScale, '#f43f5e');
       }
       return;
     }
@@ -1572,12 +2100,12 @@ export class ShootEmUpSimulation {
       boss.spiralTickTimer -= dt;
       if (boss.spiralTickTimer <= 0) {
         const armCount = boss.phase === 3 ? 8 : boss.phase === 2 ? 6 : 5;
-        const speed = 205 + boss.phase * 16 + stageSpeedBonus;
+        const speed = (205 + boss.phase * 16 + stageSpeedBonus) * speedScale;
         const spinDirection = boss.attackPatternIndex % 2 === 0 ? 1 : -1;
         boss.spiralAngle += 0.24 * spinDirection;
         this.fireBossRadialRing(armCount, speed, '#f43f5e', boss.spiralAngle);
         boss.spiralBurstsRemaining--;
-        boss.spiralTickTimer = boss.phase === 3 ? 0.13 : 0.16;
+        boss.spiralTickTimer = (boss.phase === 3 ? 0.13 : 0.16) / fireRateScale;
       }
       return;
     }
@@ -1596,16 +2124,16 @@ export class ShootEmUpSimulation {
       boss.spiralAngle = boss.age;
     } else if (patternSlot === 1) {
       const fanCount = boss.phase === 3 ? 9 : boss.phase === 2 ? 7 : 5;
-      this.fireBossAimedSpread(fanCount, 240 + boss.phase * 18 + stageSpeedBonus, '#fb7185');
+      this.fireBossAimedSpread(fanCount, (240 + boss.phase * 18 + stageSpeedBonus) * speedScale, '#fb7185');
       this.deployBossFlankingMines(boss.phase + 1);
     } else if (patternSlot === 2) {
       this.beginBossSweepingBeam();
     } else {
       const ringCount = boss.phase === 3 ? 18 : boss.phase === 2 ? 14 : 10;
-      this.fireBossRadialRing(ringCount, 185 + stageSpeedBonus, '#f43f5e', boss.age * 0.9);
+      this.fireBossRadialRing(ringCount, (185 + stageSpeedBonus) * speedScale, '#f43f5e', boss.age * 0.9);
       this.fireBossRadialRing(
         ringCount,
-        245 + stageSpeedBonus,
+        (245 + stageSpeedBonus) * speedScale,
         '#fb923c',
         boss.age * 0.9 + Math.PI / ringCount
       );
@@ -1618,7 +2146,10 @@ export class ShootEmUpSimulation {
     const allTurretsDestroyed = !this.hasActiveBossTurrets();
     const furyMultiplier = allTurretsDestroyed ? 0.78 : 1;
     const baseDelay = boss.phase === 3 ? 0.68 : boss.phase === 2 ? 0.95 : 1.25;
-    boss.attackTimer = Math.max(0.42, (baseDelay - (this.blueprint.stageNumber - 1) * 0.08) * furyMultiplier);
+    boss.attackTimer = Math.max(
+      0.38,
+      ((baseDelay - (this.blueprint.stageNumber - 1) * 0.08) * furyMultiplier) / fireRateScale
+    );
   }
 
   private beginBossSweepingBeam(): void {
@@ -1726,11 +2257,6 @@ export class ShootEmUpSimulation {
   }
 
   private checkBossBeamHit(): void {
-    const isPlayerVulnerable = this.player.invulnerabilityTimer <= 0;
-    if (!isPlayerVulnerable) {
-      return;
-    }
-
     const dx = this.player.x - this.boss.x;
     const dy = this.player.y - this.boss.y;
     const dirX = Math.cos(this.boss.beamAngle);
@@ -1742,9 +2268,69 @@ export class ShootEmUpSimulation {
     }
 
     const perpendicularDistance = Math.abs(dx * dirY - dy * dirX);
-    const hitBeam = perpendicularDistance < this.player.radius + 10;
-    if (hitBeam) {
+    const isRolling = this.player.barrelRollTimer > 0;
+    const hitRadius = isRolling ? BARREL_ROLL_DEFLECT_RADIUS + 10 : this.player.radius + 10;
+    const hitBeam = perpendicularDistance < hitRadius;
+    if (!hitBeam) {
+      return;
+    }
+
+    if (isRolling) {
+      this.deflectBossBeam(dirX, dirY);
+      return;
+    }
+
+    const isPlayerVulnerable = this.player.invulnerabilityTimer <= 0;
+    if (isPlayerVulnerable) {
       this.damagePlayer();
+    }
+  }
+
+  private deflectBossBeam(beamDirX: number, beamDirY: number): void {
+    if (this.bossBeamDeflectCooldown > 0) {
+      return;
+    }
+
+    this.bossBeamDeflectCooldown = 0.085;
+    const returnAngle = this.resolveDeflectionAngle(
+      this.player.x,
+      this.player.y,
+      -beamDirX,
+      -beamDirY
+    );
+    const speed = 680;
+    const spawnX = this.player.x + Math.cos(returnAngle) * (BARREL_ROLL_DEFLECT_RADIUS + 4);
+    const spawnY = this.player.y + Math.sin(returnAngle) * (BARREL_ROLL_DEFLECT_RADIUS + 4);
+
+    this.spawnProjectile({
+      fromPlayer: true,
+      deflected: true,
+      kind: 'laser',
+      x: spawnX,
+      y: spawnY,
+      vx: Math.cos(returnAngle) * speed,
+      vy: Math.sin(returnAngle) * speed,
+      radius: 6.5,
+      damage: 30,
+      piercing: false,
+      maxLife: 1.8,
+      color: '#67e8f9',
+    });
+
+    this.particleSystem.emitWeaponImpact(
+      spawnX,
+      spawnY,
+      Math.cos(returnAngle) * speed,
+      Math.sin(returnAngle) * speed,
+      '#67e8f9',
+      1.5
+    );
+    this.spawnSpriteExplosion('hit-shield', spawnX, spawnY, 38);
+    this.audio.playDeflect();
+    if (this.phase === 'PLAYING') {
+      this.stageDeflections++;
+      this.stageDeflectScore += 40;
+      this.addScore(40);
     }
   }
 
@@ -1759,6 +2345,44 @@ export class ShootEmUpSimulation {
 
       if (shot.kind === 'missile') {
         this.steerHomingMissile(shot, dt);
+        const speed = Math.hypot(shot.vx, shot.vy) || 1;
+        this.particleSystem.emitEngineTrail(
+          shot.x,
+          shot.y,
+          -shot.vx / speed,
+          -shot.vy / speed,
+          '#a855f7',
+          '#fef08a',
+          64,
+          1.2,
+          2.2
+        );
+      } else if (shot.kind === 'wave') {
+        const speed = Math.hypot(shot.vx, shot.vy) || 1;
+        this.particleSystem.emitEngineTrail(
+          shot.x,
+          shot.y,
+          -shot.vx / speed,
+          -shot.vy / speed,
+          '#facc15',
+          '#ffffff',
+          95,
+          shot.radius * 0.35,
+          3.4
+        );
+      } else if (shot.deflected) {
+        const speed = Math.hypot(shot.vx, shot.vy) || 1;
+        this.particleSystem.emitEngineTrail(
+          shot.x,
+          shot.y,
+          -shot.vx / speed,
+          -shot.vy / speed,
+          '#67e8f9',
+          '#ffffff',
+          90,
+          1.4,
+          2.6
+        );
       }
 
       shot.x += shot.vx * dt;
@@ -1849,21 +2473,6 @@ export class ShootEmUpSimulation {
     }
   }
 
-  private updateParticles(dt: number): void {
-    const particles = this.pools.particles.active;
-    for (let index = particles.length - 1; index >= 0; index--) {
-      const particle = particles[index];
-      particle.life -= dt;
-      particle.x += particle.vx * dt;
-      particle.y += particle.vy * dt;
-      particle.vx *= 0.96;
-      particle.vy *= 0.96;
-
-      if (particle.life <= 0) {
-        this.pools.particles.releaseAt(index);
-      }
-    }
-  }
 
   private updateExplosions(dt: number): void {
     const explosions = this.pools.explosions.active;
@@ -1924,6 +2533,16 @@ export class ShootEmUpSimulation {
         continue;
       }
 
+      const isBarrelRolling = this.player.barrelRollTimer > 0;
+      if (isBarrelRolling) {
+        const deflectRadius = shot.radius + BARREL_ROLL_DEFLECT_RADIUS;
+        const playerDistSq = this.distanceSq(shot.x, shot.y, this.player.x, this.player.y);
+        if (playerDistSq <= deflectRadius * deflectRadius) {
+          this.deflectEnemyProjectile(shot);
+          continue;
+        }
+      }
+
       if (this.player.hasForcePod) {
         const podDistSq = this.distanceSq(
           shot.x,
@@ -1933,7 +2552,7 @@ export class ShootEmUpSimulation {
         );
         const podBlockRadius = shot.radius + 14;
         if (podDistSq <= podBlockRadius * podBlockRadius) {
-          this.spawnExplosion(shot.x, shot.y, '#f97316', 4);
+          this.particleSystem.emitWeaponImpact(shot.x, shot.y, shot.vx, shot.vy, '#f97316', 1);
           this.spawnSpriteExplosion('hit-spark', shot.x, shot.y, 28);
           this.pools.projectiles.releaseAt(index);
           continue;
@@ -1957,6 +2576,92 @@ export class ShootEmUpSimulation {
     }
   }
 
+  private deflectEnemyProjectile(shot: ProjectileEntity): void {
+    const incomingSpeed = Math.hypot(shot.vx, shot.vy) || 180;
+    const reverseX = -shot.vx / incomingSpeed;
+    const reverseY = -shot.vy / incomingSpeed;
+    const outwardDx = shot.x - this.player.x;
+    const outwardDy = shot.y - this.player.y;
+    const outwardLen = Math.hypot(outwardDx, outwardDy) || 1;
+    const blendedX = reverseX * 0.72 + (outwardDx / outwardLen) * 0.28;
+    const blendedY = reverseY * 0.72 + (outwardDy / outwardLen) * 0.28;
+
+    const returnAngle = this.resolveDeflectionAngle(shot.x, shot.y, blendedX, blendedY);
+    const returnSpeed = Math.max(460, incomingSpeed * 1.65);
+
+    shot.fromPlayer = true;
+    shot.deflected = true;
+    shot.damage = shot.kind === 'mine' ? 48 : 32;
+    shot.vx = Math.cos(returnAngle) * returnSpeed;
+    shot.vy = Math.sin(returnAngle) * returnSpeed;
+    shot.x = this.player.x + Math.cos(returnAngle) * (BARREL_ROLL_DEFLECT_RADIUS + shot.radius + 4);
+    shot.y = this.player.y + Math.sin(returnAngle) * (BARREL_ROLL_DEFLECT_RADIUS + shot.radius + 4);
+    shot.color = shot.kind === 'mine' ? '#fde047' : '#67e8f9';
+    shot.life = 0;
+    shot.maxLife = 2.4;
+
+    this.particleSystem.emitWeaponImpact(shot.x, shot.y, shot.vx, shot.vy, '#67e8f9', 1.45);
+    this.spawnSpriteExplosion('hit-shield', shot.x, shot.y, 38);
+    this.audio.playDeflect();
+    if (this.phase === 'PLAYING') {
+      this.stageDeflections++;
+      this.stageDeflectScore += 50;
+      this.addScore(50);
+    }
+  }
+
+  private resolveDeflectionAngle(
+    originX: number,
+    originY: number,
+    preferredDirX: number,
+    preferredDirY: number
+  ): number {
+    const dirLen = Math.hypot(preferredDirX, preferredDirY) || 1;
+    const baseDirX = preferredDirX / dirLen;
+    const baseDirY = preferredDirY / dirLen;
+    const baseAngle = Math.atan2(baseDirY, baseDirX);
+
+    let bestAngle = baseAngle;
+    let bestScore = Number.POSITIVE_INFINITY;
+    const minConeCos = 0.7;
+
+    const considerTarget = (targetX: number, targetY: number): void => {
+      const dx = targetX - originX;
+      const dy = targetY - originY;
+      const dist = Math.hypot(dx, dy);
+      if (dist < 18) {
+        return;
+      }
+      const alignment = (dx * baseDirX + dy * baseDirY) / dist;
+      if (alignment < minConeCos) {
+        return;
+      }
+      const weightedDist = dist * (1.35 - alignment * 0.35);
+      if (weightedDist < bestScore) {
+        bestScore = weightedDist;
+        bestAngle = Math.atan2(dy, dx);
+      }
+    };
+
+    const enemies = this.pools.enemies.active;
+    for (let index = 0; index < enemies.length; index++) {
+      const enemy = enemies[index];
+      considerTarget(enemy.x, enemy.y);
+    }
+
+    if (this.boss.active) {
+      for (let index = 0; index < this.boss.turrets.length; index++) {
+        const turret = this.boss.turrets[index];
+        if (!turret.destroyed) {
+          considerTarget(turret.worldX, turret.worldY);
+        }
+      }
+      considerTarget(this.boss.x, this.boss.y);
+    }
+
+    return bestAngle;
+  }
+
   private tryInterceptProjectileWithBitDrones(shot: ProjectileEntity): boolean {
     const bitDrones = this.player.bitDrones;
     for (let index = 0; index < bitDrones.length; index++) {
@@ -1965,7 +2670,7 @@ export class ShootEmUpSimulation {
       const distSq = this.distanceSq(shot.x, shot.y, drone.x, drone.y);
       if (distSq <= interceptRadius * interceptRadius) {
         const sparkColor = drone.kind === 'shield' ? '#22d3ee' : '#fb7185';
-        this.spawnExplosion(shot.x, shot.y, sparkColor, 5);
+        this.particleSystem.emitWeaponImpact(shot.x, shot.y, shot.vx, shot.vy, sparkColor, 1.15);
         this.spawnSpriteExplosion('hit-shield', shot.x, shot.y, 32);
         this.audio.playEnemyHit();
         return true;
@@ -1977,6 +2682,7 @@ export class ShootEmUpSimulation {
 
   private testPlayerShotAgainstTargets(shot: ProjectileEntity): boolean {
     const enemies = this.pools.enemies.active;
+    const tracksAccuracy = this.phase === 'PLAYING' && !shot.deflected;
 
     for (let enemyIndex = enemies.length - 1; enemyIndex >= 0; enemyIndex--) {
       const enemy = enemies[enemyIndex];
@@ -1992,10 +2698,22 @@ export class ShootEmUpSimulation {
         continue;
       }
 
+      if (tracksAccuracy) {
+        this.difficultyScaler.recordShotHit();
+      }
+
       enemy.health -= shot.damage;
       enemy.hitFlashTimer = 0.08;
-      this.spawnExplosion(shot.x, shot.y, shot.color, 3);
-      const isEnergyShot = shot.kind === 'laser' || shot.kind === 'wave';
+      const isEnergyShot = shot.kind === 'laser' || shot.kind === 'wave' || shot.deflected;
+      const impactIntensity = shot.kind === 'wave' ? 1.8 : isEnergyShot ? 1.25 : 0.95;
+      this.particleSystem.emitWeaponImpact(
+        shot.x,
+        shot.y,
+        shot.vx,
+        shot.vy,
+        shot.color,
+        impactIntensity
+      );
       this.spawnSpriteExplosion(
         isEnergyShot ? 'hit-shield' : 'hit-spark',
         shot.x,
@@ -2034,13 +2752,20 @@ export class ShootEmUpSimulation {
         turretRadius * turretRadius;
 
       if (hitTurret) {
+        if (tracksAccuracy) {
+          this.difficultyScaler.recordShotHit();
+        }
         turret.health -= shot.damage;
         turret.hitFlashTimer = 0.08;
-        this.spawnExplosion(shot.x, shot.y, '#f59e0b', 4);
+        this.particleSystem.emitWeaponImpact(shot.x, shot.y, shot.vx, shot.vy, '#f59e0b', 1.2);
         this.spawnSpriteExplosion('hit-spark', shot.x, shot.y, 32);
 
         if (turret.health <= 0) {
           turret.destroyed = true;
+          if (this.phase === 'PLAYING') {
+            this.stageTurretsDestroyed++;
+            this.stageTurretScore += 600;
+          }
           this.addScore(600);
           this.spawnExplosion(turret.worldX, turret.worldY, '#f97316', 14);
           this.spawnSpriteExplosion('mega', turret.worldX, turret.worldY, 96);
@@ -2061,14 +2786,46 @@ export class ShootEmUpSimulation {
       this.distanceSq(shot.x, shot.y, this.boss.x, this.boss.y) <= coreRadius * coreRadius;
 
     if (hitCore) {
-      const isCoreArmored = this.hasActiveBossTurrets();
-      const appliedDamage = isCoreArmored ? shot.damage * 0.45 : shot.damage;
+      if (tracksAccuracy) {
+        this.difficultyScaler.recordShotHit();
+      }
+      const isTutorialBoss = this.phase === 'TUTORIAL';
+      const isWaveShot = shot.kind === 'wave';
+      const isCoreArmored = !isTutorialBoss && this.hasActiveBossTurrets();
+
+      if (isTutorialBoss && !isWaveShot) {
+        const waveThreshold = 60;
+        const chipDamage = shot.damage * 0.25;
+        this.boss.health = Math.max(waveThreshold, this.boss.health - chipDamage);
+        this.boss.hitFlashTimer = 0.04;
+        this.particleSystem.emitWeaponImpact(shot.x, shot.y, shot.vx, shot.vy, '#38bdf8', 0.9);
+        this.spawnSpriteExplosion('hit-shield', shot.x, shot.y, 32);
+        this.audio.playEnemyHit();
+        return !shot.piercing;
+      }
+
+      const appliedDamage = isTutorialBoss
+        ? shot.damage * 2.3
+        : isCoreArmored
+          ? shot.damage * 0.45
+          : shot.damage;
       this.boss.health -= appliedDamage;
       this.boss.hitFlashTimer = isCoreArmored ? 0.04 : 0.08;
-      this.spawnExplosion(shot.x, shot.y, isCoreArmored ? '#38bdf8' : '#fef08a', 4);
-      const isEnergyShot = shot.kind === 'laser' || shot.kind === 'wave';
-      const impactKind: ExplosionKind = isCoreArmored || isEnergyShot ? 'hit-shield' : 'hit-spark';
-      this.spawnSpriteExplosion(impactKind, shot.x, shot.y, 34);
+      this.particleSystem.emitWeaponImpact(
+        shot.x,
+        shot.y,
+        shot.vx,
+        shot.vy,
+        isCoreArmored ? '#38bdf8' : '#fef08a',
+        isWaveShot ? 2 : 1.15
+      );
+      const isEnergyShot = shot.kind === 'laser' || isWaveShot;
+      const impactKind: ExplosionKind = isWaveShot
+        ? 'shockwave'
+        : isCoreArmored || isEnergyShot
+          ? 'hit-shield'
+          : 'hit-spark';
+      this.spawnSpriteExplosion(impactKind, shot.x, shot.y, isWaveShot ? 72 : 34);
 
       if (this.boss.health <= 0) {
         this.defeatBoss();
@@ -2177,6 +2934,11 @@ export class ShootEmUpSimulation {
     const enemy = this.pools.enemies.active[index];
     this.enemiesDefeated++;
     this.addScore(enemy.scoreValue);
+    if (this.phase === 'PLAYING') {
+      this.stageEnemiesDefeated++;
+      this.stageCombatScore += enemy.scoreValue;
+      this.difficultyScaler.recordEnemyKill(enemy.age);
+    }
 
     const isHeavyEnemy = enemy.kind === 'carrier' || enemy.kind === 'bomber';
     const explosionKind = this.resolveEnemyExplosionKind(enemy.kind);
@@ -2204,22 +2966,116 @@ export class ShootEmUpSimulation {
     const bossX = this.boss.x;
     const bossY = this.boss.y;
     this.boss.active = false;
-    this.addScore(2500 + this.blueprint.stageNumber * 1000);
-    this.spawnExplosion(bossX, bossY, '#facc15', 30);
-    this.spawnExplosion(bossX, bossY, '#f97316', 22);
+    this.bossWarningTimer = 0;
 
-    this.spawnSpriteExplosion('mega', bossX, bossY, 152, 0);
-    this.spawnSpriteExplosion('plasma-magenta', bossX - 38, bossY - 22, 92, 0.09);
-    this.spawnSpriteExplosion('plasma-cyan', bossX + 40, bossY + 18, 92, 0.16);
-    this.spawnSpriteExplosion('mega', bossX + 18, bossY - 26, 128, 0.24);
-    this.spawnSpriteExplosion('mega', bossX - 24, bossY + 24, 134, 0.34);
+    if (this.phase === 'TUTORIAL') {
+      this.beginTutorialBossDestruction(bossX, bossY);
+      return;
+    }
+
+    const bossBounty = 2500 + this.blueprint.stageNumber * 1000;
+    this.stageBossBounty = bossBounty;
+    this.addScore(bossBounty);
+    this.spawnExplosion(bossX, bossY, '#facc15', 30);
+    this.spawnExplosion(bossX, bossY, '#f97316', 24);
+
+    this.spawnSpriteExplosion('mega', bossX, bossY, 148, 0);
+    this.spawnSpriteExplosion('plasma-magenta', bossX - 38, bossY - 22, 98, 0.14);
+    this.spawnSpriteExplosion('shrapnel', bossX + 34, bossY - 18, 92, 0.26);
+    this.spawnSpriteExplosion('plasma-cyan', bossX + 40, bossY + 24, 102, 0.38);
+    this.spawnSpriteExplosion('mega', bossX - 26, bossY + 22, 144, 0.54);
+    this.spawnSpriteExplosion('shockwave', bossX, bossY, 154, 0.74);
+    this.spawnSpriteExplosion('mega', bossX, bossY, 192, 0.94);
 
     this.screenShake = 14;
     this.audio.playExplosion(true);
 
     this.pools.projectiles.releaseAll();
     this.pools.enemies.releaseAll();
+
+    this.stageBossDefeatTimer = 2.05;
+    this.stageBossDefeatGraceTimer = 0.75;
+    this.stageBossDefeatFinaleTriggered = false;
+    this.stageBossDefeatX = bossX;
+    this.stageBossDefeatY = bossY;
+  }
+
+  private updateStageBossDestruction(dt: number): void {
+    if (this.stageBossDefeatTimer > 0) {
+      this.stageBossDefeatTimer = Math.max(0, this.stageBossDefeatTimer - dt);
+
+      const shouldTriggerFinale =
+        !this.stageBossDefeatFinaleTriggered && this.stageBossDefeatTimer <= 1.1;
+      if (shouldTriggerFinale) {
+        this.stageBossDefeatFinaleTriggered = true;
+        this.screenShake = Math.max(this.screenShake, 16);
+        this.audio.playExplosion(true);
+        this.spawnExplosion(this.stageBossDefeatX, this.stageBossDefeatY, '#fef08a', 40);
+        this.spawnExplosion(this.stageBossDefeatX, this.stageBossDefeatY, '#38bdf8', 22);
+      }
+      return;
+    }
+
+    const explosionsFinished = this.pools.explosions.active.length === 0;
+    this.stageBossDefeatGraceTimer = Math.max(0, this.stageBossDefeatGraceTimer - dt);
+    if (explosionsFinished || this.stageBossDefeatGraceTimer <= 0) {
+      this.stageBossDefeatGraceTimer = 0;
+      this.finalizeStageClear();
+    }
+  }
+
+  private finalizeStageClear(): void {
+    const profile = this.difficultyScaler.completeStageAndAdapt();
+    const performance = profile.lastMetrics;
+    if (performance) {
+      const stageTotalScore =
+        this.stageCombatScore +
+        this.stageTurretScore +
+        this.stagePickupScore +
+        this.stageDeflectScore +
+        this.stageBossBounty;
+      this.lastStageClearSummary = {
+        stageNumber: this.blueprint.stageNumber,
+        combatScore: this.stageCombatScore,
+        turretScore: this.stageTurretScore,
+        pickupScore: this.stagePickupScore,
+        deflectScore: this.stageDeflectScore,
+        bossBounty: this.stageBossBounty,
+        stageTotalScore,
+        stageEnemiesDefeated: this.stageEnemiesDefeated,
+        stageTurretsDestroyed: this.stageTurretsDestroyed,
+        stagePickupsCollected: this.stagePickupsCollected,
+        stageDeflections: this.stageDeflections,
+        performance,
+      };
+    }
+
+    this.inputController.resetTransientActions();
     this.phase = 'STAGE_CLEAR';
+  }
+
+  private beginTutorialBossDestruction(bossX: number, bossY: number): void {
+    this.pools.projectiles.releaseAll();
+    this.pools.enemies.releaseAll();
+    this.spawnExplosion(bossX, bossY, '#facc15', 28);
+    this.spawnExplosion(bossX, bossY, '#f97316', 24);
+
+    this.spawnSpriteExplosion('mega', bossX, bossY, 136, 0);
+    this.spawnSpriteExplosion('plasma-magenta', bossX - 36, bossY - 24, 96, 0.14);
+    this.spawnSpriteExplosion('shrapnel', bossX + 32, bossY - 18, 86, 0.24);
+    this.spawnSpriteExplosion('plasma-cyan', bossX + 38, bossY + 24, 98, 0.36);
+    this.spawnSpriteExplosion('mega', bossX - 24, bossY + 22, 144, 0.52);
+    this.spawnSpriteExplosion('shockwave', bossX, bossY, 148, 0.72);
+    this.spawnSpriteExplosion('mega', bossX, bossY, 188, 0.9);
+
+    this.screenShake = 13;
+    this.audio.playExplosion(true);
+
+    this.tutorialState.progress = 1;
+    this.tutorialState.bossDefeatTimer = 2.0;
+    this.tutorialState.bossDefeatFinaleTriggered = false;
+    this.tutorialState.bossDefeatX = bossX;
+    this.tutorialState.bossDefeatY = bossY;
   }
 
   private spawnRandomPowerUp(x: number, y: number): void {
@@ -2272,6 +3128,10 @@ export class ShootEmUpSimulation {
     const player = this.player;
     const previousBitCount = player.bitDrones.length;
     this.audio.playPowerUp();
+    if (this.phase === 'PLAYING') {
+      this.stagePickupsCollected++;
+      this.stagePickupScore += 200;
+    }
     this.addScore(200);
 
     if (kind === 'spread' || kind === 'laser' || kind === 'homing') {
@@ -2290,6 +3150,9 @@ export class ShootEmUpSimulation {
         this.equipNextBitDrone();
       } else {
         player.weaponLevel = Math.min(PLAYER_MAX_WEAPON_LEVEL, player.weaponLevel + 1);
+        if (this.phase === 'PLAYING') {
+          this.stagePickupScore += 300;
+        }
         this.addScore(300);
       }
     } else if (kind === 'speed') {
@@ -2329,6 +3192,7 @@ export class ShootEmUpSimulation {
     }
 
     player.lives--;
+    this.difficultyScaler.recordPlayerDeath();
     player.invulnerabilityTimer = 2.0;
     player.hitFlashTimer = 0.25;
     player.weaponLevel = Math.max(1, player.weaponLevel - 1);
@@ -2360,6 +3224,8 @@ export class ShootEmUpSimulation {
     this.pools.enemies.releaseAll();
     this.pools.projectiles.releaseAll();
     this.powerUps.length = 0;
+    this.boss = this.createInactiveBoss();
+    this.bossWarningTimer = 0;
 
     if (step.id === 'movement') {
       this.spawnTutorialTargetSquad(3, 'drone');
@@ -2404,8 +3270,8 @@ export class ShootEmUpSimulation {
       }
       this.spawnTutorialTargetSquad(2, 'drone');
     } else if (step.id === 'wave-cannon') {
-      this.player.chargeProgress = Math.max(this.player.chargeProgress, 0.65);
-      this.spawnTutorialTargetSquad(1, 'carrier');
+      this.player.chargeProgress = Math.max(this.player.chargeProgress, 0.55);
+      this.activateTutorialBoss();
     } else if (step.id === 'complete') {
       this.inputController.resetTransientActions();
     }
@@ -2507,20 +3373,41 @@ export class ShootEmUpSimulation {
       return;
     }
 
+    if (this.tutorialState.bossDefeatTimer > 0) {
+      this.tutorialState.bossDefeatTimer = Math.max(0, this.tutorialState.bossDefeatTimer - dt);
+
+      const shouldTriggerFinalBoom =
+        !this.tutorialState.bossDefeatFinaleTriggered &&
+        this.tutorialState.bossDefeatTimer <= 1.1;
+      if (shouldTriggerFinalBoom) {
+        this.tutorialState.bossDefeatFinaleTriggered = true;
+        this.screenShake = Math.max(this.screenShake, 15);
+        this.audio.playExplosion(true);
+        this.spawnExplosion(
+          this.tutorialState.bossDefeatX,
+          this.tutorialState.bossDefeatY,
+          '#fef08a',
+          36
+        );
+      }
+
+      if (this.tutorialState.bossDefeatTimer <= 0) {
+        this.advanceTutorialStep();
+      }
+      return;
+    }
+
     this.tutorialState.stepElapsed += dt;
     this.tutorialState.respawnCooldown = Math.max(0, this.tutorialState.respawnCooldown - dt);
 
     this.ensureTutorialStepOrbsPresent();
 
     const needsTargets =
-      (step.id === 'movement' || step.id === 'weapons' || step.id === 'wave-cannon') &&
+      (step.id === 'movement' || step.id === 'weapons') &&
       this.pools.enemies.active.length === 0 &&
       this.tutorialState.respawnCooldown <= 0;
     if (needsTargets) {
-      this.spawnTutorialTargetSquad(
-        step.id === 'wave-cannon' ? 1 : 2,
-        step.id === 'wave-cannon' ? 'carrier' : 'drone'
-      );
+      this.spawnTutorialTargetSquad(2, 'drone');
       this.tutorialState.respawnCooldown = 1.6;
     }
   }
@@ -2592,32 +3479,25 @@ export class ShootEmUpSimulation {
     this.advanceTutorialStep();
   }
 
-  private recordTutorialWaveFired(): void {
-    if (this.phase !== 'TUTORIAL') {
-      return;
-    }
-
-    const step = getCurrentTutorialStepSpec(this.tutorialState);
-    if (step.id !== 'wave-cannon') {
-      return;
-    }
-
-    this.tutorialState.progress = 1;
-    this.advanceTutorialStep();
-  }
-
   private addScore(points: number): void {
     this.score += points;
     if (this.score > this.highScore) {
       this.highScore = this.score;
       writeStoredHighScore(this.highScore);
     }
+    if (this.runMode === 'daily' && this.score > this.dailyHighScore) {
+      this.dailyHighScore = this.score;
+      writeStoredDailyHighScore(this.dailyDateKey, this.dailyHighScore);
+    }
   }
 
-  private spawnProjectile(config: Omit<ProjectileEntity, 'active' | 'life'>): void {
+  private spawnProjectile(
+    config: Omit<ProjectileEntity, 'active' | 'life' | 'deflected'> & { deflected?: boolean }
+  ): void {
     const shot = this.pools.projectiles.acquire();
     shot.active = true;
     shot.fromPlayer = config.fromPlayer;
+    shot.deflected = config.deflected ?? false;
     shot.kind = config.kind;
     shot.x = config.x;
     shot.y = config.y;
@@ -2629,6 +3509,10 @@ export class ShootEmUpSimulation {
     shot.life = 0;
     shot.maxLife = config.maxLife;
     shot.color = config.color;
+
+    if (config.fromPlayer && !shot.deflected && this.phase === 'PLAYING') {
+      this.difficultyScaler.recordShotFired();
+    }
   }
 
   private spawnSpriteExplosion(
@@ -2652,20 +3536,15 @@ export class ShootEmUpSimulation {
   }
 
   private spawnExplosion(x: number, y: number, color: string, count: number): void {
-    for (let index = 0; index < count; index++) {
-      const particle = this.pools.particles.acquire();
-      const angle = Math.random() * Math.PI * 2;
-      const speed = 40 + Math.random() * 190;
-      const life = 0.22 + Math.random() * 0.34;
-      particle.x = x;
-      particle.y = y;
-      particle.vx = Math.cos(angle) * speed;
-      particle.vy = Math.sin(angle) * speed;
-      particle.size = 2.5 + Math.random() * 3.5;
-      particle.life = life;
-      particle.maxLife = life;
-      particle.color = color;
-    }
+    const radiusScale = count > 16 ? 1.25 : 1;
+    this.particleSystem.emitDebrisBurst(
+      x,
+      y,
+      color,
+      this.blueprint.palette.wallTrim,
+      count,
+      radiusScale
+    );
   }
 
   private distanceSq(ax: number, ay: number, bx: number, by: number): number {
@@ -2682,6 +3561,10 @@ export class ShootEmUpSimulation {
 
     return {
       phase: this.phase,
+      runMode: this.runMode,
+      dailyDateKey: this.dailyDateKey,
+      dailySeed: this.dailySeed,
+      dailyHighScore: this.dailyHighScore,
       shipId: this.selectedShipId,
       score: this.score,
       highScore: this.highScore,
@@ -2689,6 +3572,7 @@ export class ShootEmUpSimulation {
       stageSeed: this.blueprint.seed,
       biomeName: this.blueprint.palette.name,
       orientation: this.blueprint.orientation,
+      difficultyTier: this.difficultyScaler.getProfile().tier,
       lives: Math.max(0, this.player.lives),
       maxLives: this.player.maxLives,
       hasShield: this.player.hasShield,
@@ -2709,6 +3593,10 @@ export class ShootEmUpSimulation {
       enemiesDefeated: this.enemiesDefeated,
       soundMuted: this.audio.isMuted(),
       tutorial: this.phase === 'TUTORIAL' ? buildTutorialSnapshot(this.tutorialState) : null,
+      stageClearSummary: this.lastStageClearSummary,
+      controlBindings: this.controlBindings,
+      settingsOpen: this.settingsOpen,
+      listeningControlAction: this.listeningControlAction,
     };
   }
 }

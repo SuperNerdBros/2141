@@ -4,27 +4,28 @@ import { useEffect, useRef } from 'react';
 import {
   FIXED_TIME_STEP,
   MAX_FRAME_DELTA,
-  MAX_PARTICLES,
   MAX_PROJECTILES,
 } from '@/lib/engine/constants';
+import { DifficultyScaler } from '@/lib/engine/difficultyScaler';
 import { ShootEmUpSimulation } from '@/lib/engine/gameEngine';
 import { ObjectPool } from '@/lib/engine/objectPool';
+import { ParticleSystem } from '@/lib/engine/particleSystem';
 import { ArcadeCanvasRenderer } from '@/lib/engine/renderer';
 import { SpriteAnimator } from '@/lib/engine/spriteAnimator';
 import { createSpriteAtlas } from '@/lib/engine/spriteAtlas';
 import type {
   EnemyEntity,
   ExplosionEntity,
-  ParticleEntity,
   ProjectileEntity,
 } from '@/lib/engine/types';
 
-export { SpriteAnimator };
+export { DifficultyScaler, ParticleSystem, SpriteAnimator };
 
 function createEmptyProjectile(): ProjectileEntity {
   return {
     active: false,
     fromPlayer: true,
+    deflected: false,
     kind: 'pulse',
     x: 0,
     y: 0,
@@ -41,6 +42,7 @@ function createEmptyProjectile(): ProjectileEntity {
 
 function resetProjectile(item: ProjectileEntity): void {
   item.active = true;
+  item.deflected = false;
   item.life = 0;
   item.piercing = false;
 }
@@ -75,23 +77,6 @@ function resetEnemy(item: EnemyEntity): void {
   item.anchorSide = 'none';
 }
 
-function createEmptyParticle(): ParticleEntity {
-  return {
-    x: 0,
-    y: 0,
-    vx: 0,
-    vy: 0,
-    size: 2,
-    life: 0,
-    maxLife: 0.2,
-    color: '#f97316',
-  };
-}
-
-function resetParticle(item: ParticleEntity): void {
-  item.life = 0;
-}
-
 function createEmptyExplosion(): ExplosionEntity {
   return {
     kind: 'fireball',
@@ -116,9 +101,10 @@ export class GameEngine {
   private readonly renderer: ArcadeCanvasRenderer;
   private readonly simulation: ShootEmUpSimulation;
   readonly spriteAnimator: SpriteAnimator;
+  readonly difficultyScaler: DifficultyScaler;
+  readonly particleSystem: ParticleSystem;
   readonly projectilePool: ObjectPool<ProjectileEntity>;
   readonly enemyPool: ObjectPool<EnemyEntity>;
-  readonly particlePool: ObjectPool<ParticleEntity>;
   readonly explosionPool: ObjectPool<ExplosionEntity>;
 
   private animationFrameId: number | null = null;
@@ -135,6 +121,8 @@ export class GameEngine {
 
     this.ctx = context;
     this.spriteAnimator = new SpriteAnimator();
+    this.difficultyScaler = new DifficultyScaler();
+    this.particleSystem = new ParticleSystem(768);
     this.projectilePool = new ObjectPool<ProjectileEntity>(
       160,
       MAX_PROJECTILES,
@@ -142,12 +130,6 @@ export class GameEngine {
       resetProjectile
     );
     this.enemyPool = new ObjectPool<EnemyEntity>(64, 140, createEmptyEnemy, resetEnemy);
-    this.particlePool = new ObjectPool<ParticleEntity>(
-      140,
-      MAX_PARTICLES,
-      createEmptyParticle,
-      resetParticle
-    );
     this.explosionPool = new ObjectPool<ExplosionEntity>(
       48,
       110,
@@ -162,10 +144,11 @@ export class GameEngine {
       {
         projectiles: this.projectilePool,
         enemies: this.enemyPool,
-        particles: this.particlePool,
         explosions: this.explosionPool,
       },
-      this.spriteAnimator
+      this.spriteAnimator,
+      this.particleSystem,
+      this.difficultyScaler
     );
   }
 
@@ -186,6 +169,7 @@ export class GameEngine {
   }
 
   update(deltaSeconds: number): void {
+    this.particleSystem.updateFrameBudget(deltaSeconds);
     this.accumulator += deltaSeconds;
     while (this.accumulator >= FIXED_TIME_STEP) {
       this.simulation.step(FIXED_TIME_STEP);
@@ -222,6 +206,7 @@ export function ArcadeShell() {
 
     const engine = new GameEngine(canvas);
     engine.start();
+    canvas.focus({ preventScroll: true });
 
     return () => {
       engine.stop();
@@ -231,8 +216,9 @@ export function ArcadeShell() {
   return (
     <canvas
       ref={canvasRef}
+      tabIndex={0}
       aria-label="2141 arcade game canvas"
-      className="fixed inset-0 block w-full h-full bg-[#060913] touch-none select-none"
+      className="fixed inset-0 block w-full h-full bg-[#060913] touch-none select-none outline-none"
     />
   );
 }

@@ -1,3 +1,4 @@
+import type { ControlActionId, ControlPresetId } from '../controlBindings';
 import type { StageOrientation } from '../types';
 
 export interface CanvasRect {
@@ -9,6 +10,7 @@ export interface CanvasRect {
 
 export type CanvasUiAction =
   | { type: 'start-game' }
+  | { type: 'start-daily' }
   | { type: 'start-tutorial' }
   | { type: 'tutorial-next-step' }
   | { type: 'select-orientation'; orientation: StageOrientation }
@@ -20,7 +22,12 @@ export type CanvasUiAction =
   | { type: 'next-stage' }
   | { type: 'toggle-mute' }
   | { type: 'fire-wave' }
-  | { type: 'toggle-pod' };
+  | { type: 'toggle-pod' }
+  | { type: 'open-settings' }
+  | { type: 'close-settings' }
+  | { type: 'start-rebind'; controlAction: ControlActionId }
+  | { type: 'apply-preset'; preset: ControlPresetId }
+  | { type: 'reset-controls' };
 
 export interface CanvasButtonHitbox {
   id: string;

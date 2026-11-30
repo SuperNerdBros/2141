@@ -19,57 +19,102 @@ export const PLAYER_SPEED_STEP = 28;
 export const PLAYER_MAX_SPEED_LEVEL = 4;
 export const PLAYER_MAX_WEAPON_LEVEL = 3;
 export const PLAYER_HITBOX_RADIUS = 10;
+export const BARREL_ROLL_DURATION = 0.56;
+export const BARREL_ROLL_COOLDOWN = 0.35;
+export const BARREL_ROLL_DEFLECT_RADIUS = 30;
 export const WAVE_CHARGE_RATE = 0.72;
 export const MAX_PARTICLES = 260;
 export const MAX_PROJECTILES = 360;
 export const MAX_BIT_DRONES = 2;
 export const HIGH_SCORE_STORAGE_KEY = 'game_2141_high_score';
+export const DAILY_HIGH_SCORE_STORAGE_KEY = 'game_2141_daily_high_score';
 
-export const SHIP_SEQUENCE: ShipId[] = ['vanguard', 'valkyrie', 'titan'];
+export const SHIP_SEQUENCE: ShipId[] = [
+  'nighthawk',
+  'khrobear',
+  'earthcat',
+  'thundersaur',
+  'firebird',
+];
 
 export const SHIP_SPECS: Record<ShipId, ShipSpec> = {
-  vanguard: {
-    id: 'vanguard',
-    name: 'R-99 VANGUARD',
-    tagline: 'BALANCED · PULSE · 3 LIVES',
-    accentColor: '#38bdf8',
-    baseSpeed: 255,
-    startingWeapon: 'pulse',
-    startingLives: 3,
-    preferredBitKind: 'shield',
-  },
-  valkyrie: {
-    id: 'valkyrie',
-    name: 'X-07 VALKYRIE',
-    tagline: 'FAST · LASER · 3 LIVES',
-    accentColor: '#f43f5e',
+  nighthawk: {
+    id: 'nighthawk',
+    name: 'N-17 NIGHTHAWK',
+    tagline: 'STEALTH · LASER · 3 LIVES',
+    accentColor: '#a78bfa',
     baseSpeed: 305,
     startingWeapon: 'laser',
     startingLives: 3,
     preferredBitKind: 'assault',
+    isHeavyChassis: false,
   },
-  titan: {
-    id: 'titan',
-    name: 'G-44 TITAN',
-    tagline: 'HEAVY · SPREAD · 4 LIVES',
-    accentColor: '#fbbf24',
-    baseSpeed: 225,
+  khrobear: {
+    id: 'khrobear',
+    name: 'I-30 KHROBEAR',
+    tagline: 'ARMORED · SPREAD · 4 LIVES',
+    accentColor: '#38bdf8',
+    baseSpeed: 235,
     startingWeapon: 'spread',
     startingLives: 4,
     preferredBitKind: 'shield',
+    isHeavyChassis: true,
+  },
+  earthcat: {
+    id: 'earthcat',
+    name: 'RS-23 EARTHCAT',
+    tagline: 'HUNTER · SEEKER · 3 LIVES',
+    accentColor: '#34d399',
+    baseSpeed: 285,
+    startingWeapon: 'homing',
+    startingLives: 3,
+    preferredBitKind: 'assault',
+    isHeavyChassis: false,
+  },
+  thundersaur: {
+    id: 'thundersaur',
+    name: 'T-16 THUNDERSAUR',
+    tagline: 'SHOCK · PULSE · 4 LIVES',
+    accentColor: '#facc15',
+    baseSpeed: 255,
+    startingWeapon: 'pulse',
+    startingLives: 4,
+    preferredBitKind: 'shield',
+    isHeavyChassis: true,
+  },
+  firebird: {
+    id: 'firebird',
+    name: 'S-16 FIREBIRD',
+    tagline: 'STRIKER · SPREAD · 3 LIVES',
+    accentColor: '#f97316',
+    baseSpeed: 295,
+    startingWeapon: 'spread',
+    startingLives: 3,
+    preferredBitKind: 'assault',
+    isHeavyChassis: false,
   },
 };
 
 export const ORIENTATION_SEQUENCE: StageOrientation[] = [
   'horizontal',
+  'diagonal-ne',
   'bottom-to-top',
+  'diagonal-nw',
+  'horizontal-reverse',
+  'diagonal-sw',
   'top-to-bottom',
+  'diagonal-se',
 ];
 
 export const ORIENTATION_LABELS: Record<StageOrientation, string> = {
-  horizontal: 'Side Scroll',
-  'bottom-to-top': 'Ascent',
-  'top-to-bottom': 'Descent',
+  horizontal: 'East →',
+  'diagonal-ne': 'NE ↗',
+  'bottom-to-top': 'North ↑',
+  'diagonal-nw': 'NW ↖',
+  'horizontal-reverse': 'West ←',
+  'diagonal-sw': 'SW ↙',
+  'top-to-bottom': 'South ↓',
+  'diagonal-se': 'SE ↘',
 };
 
 export const WEAPON_LABELS: Record<WeaponKind, string> = {

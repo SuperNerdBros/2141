@@ -1,3 +1,4 @@
+import { getOrientationVectors, isSideScrollOrientation } from './orientation';
 import type { SpriteStrip } from './spriteAtlas';
 import type {
   BitDroneEntity,
@@ -138,18 +139,20 @@ export class SpriteAnimator {
     elapsedTime: number,
     orientation: StageOrientation
   ): number {
-    const isVerticalStage = orientation !== 'horizontal';
-    const isDescent = orientation === 'top-to-bottom';
+    const isSideScroll = isSideScrollOrientation(orientation);
 
     if (enemy.kind === 'turret') {
       if (enemy.muzzleFlashTimer > 0) {
         return 3;
       }
 
-      if (isVerticalStage) {
-        const rawDeltaX = player.x - enemy.x;
-        const orientedDeltaX = isDescent ? -rawDeltaX : rawDeltaX;
-        return orientedDeltaX < -45 ? 0 : orientedDeltaX > 45 ? 2 : 1;
+      if (!isSideScroll) {
+        const vectors = getOrientationVectors(orientation);
+        const crossDelta =
+          (player.x - enemy.x) * vectors.cross.x + (player.y - enemy.y) * vectors.cross.y;
+        const isInvertedTopDown = orientation === 'top-to-bottom';
+        const orientedDelta = isInvertedTopDown ? -crossDelta : crossDelta;
+        return orientedDelta < -45 ? 0 : orientedDelta > 45 ? 2 : 1;
       }
 
       const deltaY = player.y - enemy.y;

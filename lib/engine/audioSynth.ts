@@ -67,6 +67,15 @@ export class ArcadeAudioSynth {
     this.playTone('square', 620, 920, 0.055, 0.045);
   }
 
+  playBarrelRoll(): void {
+    this.playTone('triangle', 320, 760, 0.14, 0.055);
+    this.playTone('sine', 540, 260, 0.22, 0.04);
+  }
+
+  playDeflect(): void {
+    this.playTone('triangle', 980, 1680, 0.075, 0.055);
+  }
+
   private playTone(
     waveform: OscillatorType,
     startFrequency: number,

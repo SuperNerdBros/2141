@@ -19,6 +19,10 @@ export interface TutorialState {
   collectedShield: boolean;
   podEquipped: boolean;
   podToggled: boolean;
+  bossDefeatTimer: number;
+  bossDefeatFinaleTriggered: boolean;
+  bossDefeatX: number;
+  bossDefeatY: number;
 }
 
 export const TUTORIAL_ITEM_GUIDE: {
@@ -27,12 +31,12 @@ export const TUTORIAL_ITEM_GUIDE: {
   name: string;
   detail: string;
 }[] = [
-  { kind: 'spread', code: 'S', name: 'Spread', detail: 'Wide multi-shot fan' },
-  { kind: 'laser', code: 'L', name: 'Rail Laser', detail: 'Piercing twin beams' },
-  { kind: 'homing', code: 'H', name: 'Seeker', detail: 'Auto-locking missiles' },
   { kind: 'force-pod', code: 'F', name: 'Force & Bits', detail: 'Pod + 2 wingman drones' },
   { kind: 'speed', code: 'V', name: 'Thruster', detail: 'Faster speed & fire rate' },
   { kind: 'shield', code: 'B', name: 'Barrier', detail: 'Absorbs 1 direct hit' },
+  { kind: 'spread', code: 'S', name: 'Spread', detail: 'Wide multi-shot fan' },
+  { kind: 'laser', code: 'L', name: 'Rail Laser', detail: 'Piercing twin beams' },
+  { kind: 'homing', code: 'H', name: 'Seeker', detail: 'Auto-locking missiles' },
 ];
 
 export const TUTORIAL_STEPS: TutorialStepSpec[] = [
@@ -40,32 +44,14 @@ export const TUTORIAL_STEPS: TutorialStepSpec[] = [
     id: 'movement',
     stepNumber: 1,
     title: 'FLIGHT & TARGETING',
-    instruction: 'DRAG OR USE WASD TO FLY · HOLD FIRE TO DESTROY DRONES',
+    instruction: 'DRAG (AUTO-FIRE) OR USE WASD + HOLD FIRE KEY TO DESTROY DRONES',
     objectiveLabel: 'TARGETS',
     goalCount: 3,
     featuredItems: [],
   },
   {
-    id: 'weapons',
-    stepNumber: 2,
-    title: 'WEAPON CORES (S · L · H)',
-    instruction: 'SPREAD FAN · PIERCING LASER · HOMING SEEKERS · MATCH TO LEVEL UP',
-    objectiveLabel: 'CORES',
-    goalCount: 2,
-    featuredItems: ['spread', 'laser', 'homing'],
-  },
-  {
-    id: 'speed-shield',
-    stepNumber: 3,
-    title: 'THRUSTER (V) & BARRIER (B)',
-    instruction: 'V BOOSTS SPEED & CADENCE · B WRAPS SHIP IN A 1-HIT SHIELD',
-    objectiveLabel: 'UPGRADES',
-    goalCount: 2,
-    featuredItems: ['speed', 'shield'],
-  },
-  {
     id: 'force-pod',
-    stepNumber: 4,
+    stepNumber: 2,
     title: 'FORCE POD (F) — DOCK & ORBIT',
     instruction: 'GRAB F FOR A BULLET-BLOCKING POD · TAP ORBIT POD OR PRESS C',
     objectiveLabel: 'POD SYNC',
@@ -74,7 +60,7 @@ export const TUTORIAL_STEPS: TutorialStepSpec[] = [
   },
   {
     id: 'bit-drones',
-    stepNumber: 5,
+    stepNumber: 3,
     title: 'WINGMAN BIT DRONES (F ×2)',
     instruction: 'EXTRA F ORBS ADD SHIELD & ASSAULT BITS THAT BLOCK & FIRE',
     objectiveLabel: 'BIT DRONES',
@@ -82,11 +68,29 @@ export const TUTORIAL_STEPS: TutorialStepSpec[] = [
     featuredItems: ['force-pod'],
   },
   {
+    id: 'speed-shield',
+    stepNumber: 4,
+    title: 'THRUSTER (V) & BARRIER (B)',
+    instruction: 'V BOOSTS SPEED & CADENCE · B WRAPS SHIP IN A 1-HIT SHIELD',
+    objectiveLabel: 'UPGRADES',
+    goalCount: 2,
+    featuredItems: ['speed', 'shield'],
+  },
+  {
+    id: 'weapons',
+    stepNumber: 5,
+    title: 'WEAPON CORES (S · L · H)',
+    instruction: 'SPREAD · LASER · HOMING · MATCH CORES TO LEVEL UP SQUAD FIRE',
+    objectiveLabel: 'CORES',
+    goalCount: 2,
+    featuredItems: ['spread', 'laser', 'homing'],
+  },
+  {
     id: 'wave-cannon',
     stepNumber: 6,
-    title: 'CHARGED WAVE CANNON',
-    instruction: 'HOLD FIRE TO CHARGE WAVE · TAP WAVE OR PRESS SHIFT TO BLAST',
-    objectiveLabel: 'WAVE SHOT',
+    title: 'WAVE CANNON VS. BOSS',
+    instruction: 'HOLD FIRE TO CHARGE · PRESS WAVE KEY, RIGHT-CLICK, OR TAP WAVE',
+    objectiveLabel: 'BOSS DEFEATED',
     goalCount: 1,
     featuredItems: [],
   },
@@ -97,7 +101,7 @@ export const TUTORIAL_STEPS: TutorialStepSpec[] = [
     instruction: 'ALL SYSTEMS & UPGRADES MASTERED — READY FOR SORTIE',
     objectiveLabel: 'COMPLETE',
     goalCount: 1,
-    featuredItems: ['spread', 'laser', 'homing', 'force-pod', 'speed', 'shield'],
+    featuredItems: ['force-pod', 'speed', 'shield', 'spread', 'laser', 'homing'],
   },
 ];
 
@@ -113,6 +117,10 @@ export function createInitialTutorialState(): TutorialState {
     collectedShield: false,
     podEquipped: false,
     podToggled: false,
+    bossDefeatTimer: 0,
+    bossDefeatFinaleTriggered: false,
+    bossDefeatX: 0,
+    bossDefeatY: 0,
   };
 }
 
