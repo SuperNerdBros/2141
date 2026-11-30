@@ -1,7 +1,10 @@
 node_modules/
 .next/
+out/
 coverage/
 .DS_Store
 *.log
 .env*
 !.env.example
+# Chemical X local telemetry & audit history
+.chemx/
