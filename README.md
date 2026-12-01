@@ -15,7 +15,7 @@
 
 1. [Mission Briefing](#1-mission-briefing)
 2. [Flight Controls](#2-flight-controls)
-3. [Cockpit Instrumentation & R-Type II Beam Gauge](#3-cockpit-instrumentation--r-type-ii-beam-gauge)
+3. [Cockpit Instrumentation & Arcade Beam Gauge](#3-cockpit-instrumentation--arcade-beam-gauge)
 4. [Starfighter Hangar & Unlock Roster](#4-starfighter-hangar--unlock-roster)
 5. [Ordnance, Force Pod & Power-Up Capsules](#5-ordnance-force-pod--power-up-capsules)
 6. [Hostile Fleet Recognition Guide](#6-hostile-fleet-recognition-guide)
@@ -53,9 +53,9 @@ Launch solo, compete on the shared **Daily Seed**, train in the **Flight Simulat
 
 ---
 
-## 3. COCKPIT INSTRUMENTATION & R-TYPE II BEAM GAUGE
+## 3. COCKPIT INSTRUMENTATION & ARCADE BEAM GAUGE
 
-Your visor is split into a top tactical header and an authentic **R-Type II style bottom arcade strip** drawn directly on the playfield canvas:
+Your visor is split into a top tactical header and a **bottom arcade HUD strip** drawn directly on the playfield canvas:
 
 ```text
 TOP BAR:   [ 2141 | XP 14,850 | LV 4 ==== | BEST 42,100 | Stage 2 · East -> · Rail Laser Lv.2 ]   [ ♥ 3 | 🛡 | 🔊 | ⏸ ]

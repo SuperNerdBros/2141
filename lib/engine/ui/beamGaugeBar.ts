@@ -4,12 +4,12 @@ import type { HudSnapshot } from '../types';
 import { isRectHovered } from './atoms';
 import type { CanvasButtonHitbox, CanvasPointerState, CanvasRect } from './types';
 
-export const RTYPE_BOTTOM_BAR_HEIGHT = 28;
+export const BEAM_GAUGE_BAR_HEIGHT = 28;
 
 const WAVE_READY_THRESHOLD = 0.45;
 const FULL_CHARGE_THRESHOLD = 0.98;
 
-export function renderRTypeBottomBar(
+export function renderBeamGaugeBar(
   ctx: CanvasRenderingContext2D,
   viewportWidth: number,
   viewportHeight: number,
@@ -18,16 +18,16 @@ export function renderRTypeBottomBar(
   hitboxes: CanvasButtonHitbox[],
   elapsedTime: number
 ): void {
-  const barTop = viewportHeight - RTYPE_BOTTOM_BAR_HEIGHT;
-  const centerY = barTop + RTYPE_BOTTOM_BAR_HEIGHT / 2;
+  const barTop = viewportHeight - BEAM_GAUGE_BAR_HEIGHT;
+  const centerY = barTop + BEAM_GAUGE_BAR_HEIGHT / 2;
   const isWide = viewportWidth >= 560;
   const isCompact = viewportWidth < 400;
 
   ctx.save();
 
-  // Classic R-Type II dark arcade footer strip
+  // Dark arcade footer strip
   ctx.fillStyle = 'rgba(5, 9, 18, 0.92)';
-  ctx.fillRect(0, barTop, viewportWidth, RTYPE_BOTTOM_BAR_HEIGHT);
+  ctx.fillRect(0, barTop, viewportWidth, BEAM_GAUGE_BAR_HEIGHT);
   ctx.fillStyle = '#1e293b';
   ctx.fillRect(0, barTop, viewportWidth, 1);
   ctx.fillStyle = 'rgba(56, 189, 248, 0.35)';
@@ -38,7 +38,7 @@ export function renderRTypeBottomBar(
   const isFullCharge = charge >= FULL_CHARGE_THRESHOLD;
   const pulse = 0.5 + 0.5 * Math.sin(elapsedTime * 10);
 
-  // 1. Centerpiece: R-Type II BEAM gauge
+  // 1. Centerpiece: Arcade BEAM gauge
   const beamLabelWidth = isCompact ? 38 : 48;
   const beamGaugeWidth = isWide
     ? Math.min(240, Math.floor(viewportWidth * 0.34))
@@ -53,7 +53,7 @@ export function renderRTypeBottomBar(
     x: beamStartX - 6,
     y: barTop + 2,
     width: totalBeamWidth + 12,
-    height: RTYPE_BOTTOM_BAR_HEIGHT - 4,
+    height: BEAM_GAUGE_BAR_HEIGHT - 4,
   };
   const beamHovered = isWaveReady && isRectHovered(beamHitRect, pointer);
 
@@ -77,7 +77,7 @@ export function renderRTypeBottomBar(
       : '#94a3b8';
   ctx.fillText('BEAM', beamStartX, centerY + 0.5);
 
-  // R-Type II framed horizontal gauge recess
+  // Framed horizontal gauge recess
   const gaugeX = beamStartX + beamLabelWidth;
   const gaugeHeight = 11;
   const gaugeY = Math.floor(centerY - gaugeHeight / 2);
@@ -106,7 +106,7 @@ export function renderRTypeBottomBar(
     }
   }
 
-  // Subtle R-Type II segment ticks + 45% Level 1 threshold notch
+  // Subtle segment ticks + 45% Level 1 threshold notch
   const segmentCount = 10;
   ctx.fillStyle = 'rgba(2, 6, 23, 0.55)';
   for (let seg = 1; seg < segmentCount; seg += 1) {
@@ -208,7 +208,7 @@ export function renderRTypeBottomBar(
       x: viewportWidth - podWidth - 10,
       y: barTop + 4,
       width: podWidth,
-      height: RTYPE_BOTTOM_BAR_HEIGHT - 8,
+      height: BEAM_GAUGE_BAR_HEIGHT - 8,
     };
     const podHovered = isRectHovered(podRect, pointer);
     ctx.fillStyle = podHovered ? 'rgba(249, 115, 22, 0.25)' : 'rgba(15, 23, 42, 0.85)';

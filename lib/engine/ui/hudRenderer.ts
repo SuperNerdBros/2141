@@ -11,7 +11,7 @@ import {
   drawSpeakerGlyph,
   isRectHovered,
 } from './atoms';
-import { renderRTypeBottomBar } from './rtypeBottomBar';
+import { renderBeamGaugeBar } from './beamGaugeBar';
 import type { CanvasButtonHitbox, CanvasPointerState, CanvasRect } from './types';
 
 export const CANVAS_HUD_HEIGHT = 34;
@@ -160,7 +160,7 @@ export function renderCanvasHud(
   }
 
   if (isPlaying) {
-    renderRTypeBottomBar(ctx, width, height, hud, pointer, hitboxes, elapsedTime);
+    renderBeamGaugeBar(ctx, width, height, hud, pointer, hitboxes, elapsedTime);
   }
 
   ctx.restore();
@@ -305,7 +305,7 @@ function renderTutorialHud(
   }
 
   if (!isComplete) {
-    renderRTypeBottomBar(ctx, width, height, hud, pointer, hitboxes, elapsedTime);
+    renderBeamGaugeBar(ctx, width, height, hud, pointer, hitboxes, elapsedTime);
   }
 
   ctx.restore();
