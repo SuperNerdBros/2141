@@ -37,6 +37,7 @@ import {
   drawPanel,
   drawPixelSparkle,
   drawSpeakerGlyph,
+  drawWifiGlyph,
   isRectHovered,
 } from './atoms';
 import type { CanvasButtonHitbox, CanvasPointerState, CanvasRect } from './types';
@@ -286,6 +287,26 @@ function drawClassicArcadeHeader(
     settingsHovered ? '#fbbf24' : '#e2e8f0'
   );
   hitboxes.push({ id: 'title-settings', rect: settingsRect, action: { type: 'open-settings' } });
+
+  const onlineRect: CanvasRect = { x: settingsRect.x - 36, y: 12, width: 30, height: 30 };
+  const onlineHovered = isRectHovered(onlineRect, pointer);
+  ctx.fillStyle = onlineHovered ? 'rgba(51, 65, 85, 0.85)' : 'rgba(10, 16, 32, 0.72)';
+  ctx.strokeStyle = onlineHovered ? '#38bdf8' : '#334155';
+  ctx.lineWidth = 1.5;
+  ctx.fillRect(onlineRect.x, onlineRect.y, onlineRect.width, onlineRect.height);
+  ctx.strokeRect(
+    onlineRect.x + 0.5,
+    onlineRect.y + 0.5,
+    onlineRect.width - 1,
+    onlineRect.height - 1
+  );
+  drawWifiGlyph(
+    ctx,
+    onlineRect.x + 15,
+    onlineRect.y + 15,
+    onlineHovered ? '#38bdf8' : '#e2e8f0'
+  );
+  hitboxes.push({ id: 'title-online', rect: onlineRect, action: { type: 'open-online' } });
 
   ctx.restore();
 }
@@ -691,7 +712,7 @@ function renderPauseScreen(
   hitboxes: CanvasButtonHitbox[]
 ): void {
   const panelWidth = Math.min(bounds.width - 32, 286);
-  const panelHeight = 278;
+  const panelHeight = 324;
   const panelRect: CanvasRect = {
     x: (bounds.width - panelWidth) / 2,
     y: Math.max(42, (bounds.height - panelHeight) / 2 + 8),
@@ -720,16 +741,24 @@ function renderPauseScreen(
   ctx.fillText('Paused', left, panelRect.y + 36);
 
   const resumeRect: CanvasRect = { x: left, y: panelRect.y + 82, width: innerWidth, height: 36 };
-  const controlsRect: CanvasRect = { x: left, y: panelRect.y + 128, width: innerWidth, height: 36 };
-  const restartRect: CanvasRect = { x: left, y: panelRect.y + 174, width: innerWidth, height: 36 };
-  const menuRect: CanvasRect = { x: left, y: panelRect.y + 220, width: innerWidth, height: 36 };
+  const onlineRect: CanvasRect = { x: left, y: panelRect.y + 128, width: innerWidth, height: 36 };
+  const controlsRect: CanvasRect = { x: left, y: panelRect.y + 174, width: innerWidth, height: 36 };
+  const restartRect: CanvasRect = { x: left, y: panelRect.y + 220, width: innerWidth, height: 36 };
+  const menuRect: CanvasRect = { x: left, y: panelRect.y + 266, width: innerWidth, height: 36 };
 
   drawCanvasButton(ctx, resumeRect, 'Resume', 'primary', isRectHovered(resumeRect, pointer));
   drawCanvasButton(
     ctx,
+    onlineRect,
+    'Online Co-op',
+    'accent-sky',
+    isRectHovered(onlineRect, pointer)
+  );
+  drawCanvasButton(
+    ctx,
     controlsRect,
     'Controls & Keys',
-    'accent-sky',
+    'secondary',
     isRectHovered(controlsRect, pointer)
   );
   drawCanvasButton(ctx, restartRect, 'Restart Run', 'secondary', isRectHovered(restartRect, pointer));
@@ -737,6 +766,7 @@ function renderPauseScreen(
 
   hitboxes.push(
     { id: 'pause-resume', rect: resumeRect, action: { type: 'resume' } },
+    { id: 'pause-online', rect: onlineRect, action: { type: 'open-online' } },
     { id: 'pause-settings', rect: controlsRect, action: { type: 'open-settings' } },
     { id: 'pause-restart', rect: restartRect, action: { type: 'restart' } },
     { id: 'pause-menu', rect: menuRect, action: { type: 'main-menu' } }

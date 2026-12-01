@@ -1,11 +1,9 @@
 import { formatLocaleNumber, formatLocalePercent } from '@/lib/utils';
 import { ORIENTATION_LABELS, POWERUP_SHORT_CODES, WEAPON_LABELS } from '../constants';
-import { formatKeyCodeLabel } from '../controlBindings';
 import type { SpriteAtlas } from '../spriteAtlas';
 import type { Bounds, HudSnapshot, TutorialSnapshot } from '../types';
 import {
   drawArcadeOptionButton,
-  drawCanvasButton,
   drawHeartGlyph,
   drawMeterBar,
   drawPauseGlyph,
@@ -13,6 +11,7 @@ import {
   drawSpeakerGlyph,
   isRectHovered,
 } from './atoms';
+import { renderRTypeBottomBar } from './rtypeBottomBar';
 import type { CanvasButtonHitbox, CanvasPointerState, CanvasRect } from './types';
 
 export const CANVAS_HUD_HEIGHT = 34;
@@ -156,60 +155,12 @@ export function renderCanvasHud(
   drawHeartGlyph(ctx, rightEdge - livesTextWidth - 9, midY, 11, '#f43f5e');
   rightEdge -= livesTextWidth + 24;
 
-  if (isWideViewport && isPlaying) {
-    const meterWidth = 82;
-    const meterX = rightEdge - meterWidth;
-    const meterRect: CanvasRect = { x: meterX - 4, y: 3, width: meterWidth + 8, height: 28 };
-    const waveReady = hud.chargeRatio >= 0.45;
-    const meterHovered = waveReady && isRectHovered(meterRect, pointer);
-    if (meterHovered) {
-      ctx.fillStyle = 'rgba(56, 189, 248, 0.18)';
-      ctx.beginPath();
-      ctx.roundRect(meterRect.x, meterRect.y, meterRect.width, meterRect.height, 4);
-      ctx.fill();
-    }
-    const wavePercent = formatLocalePercent(hud.chargeRatio);
-    ctx.fillStyle = waveReady ? '#f8fafc' : '#cbd5e1';
-    ctx.font = '600 9px "DM Sans", sans-serif';
-    ctx.textAlign = 'left';
-    ctx.fillText('Wave', meterX, 10);
-    ctx.font = '700 9px "JetBrains Mono", monospace';
-    ctx.textAlign = 'right';
-    ctx.fillStyle = hud.chargeRatio >= 0.98 ? '#fbbf24' : waveReady ? '#38bdf8' : '#94a3b8';
-    ctx.fillText(wavePercent, meterX + meterWidth, 10);
-    drawMeterBar(
-      ctx,
-      meterX,
-      19,
-      meterWidth,
-      5,
-      hud.chargeRatio,
-      hud.chargeRatio >= 0.98 ? '#fbbf24' : '#38bdf8'
-    );
-    hitboxes.push({
-      id: 'hud-wave-meter',
-      rect: meterRect,
-      action: { type: 'fire-wave' },
-      disabled: !waveReady,
-    });
-  }
-
   if (isPlaying && hud.bossActive) {
     renderBossHealthOverlay(ctx, width, hud);
   }
 
-  if (isPlaying && !hud.bossActive) {
-    const modePrefix = hud.runMode === 'daily' ? `DAILY #${hud.dailySeed} · ` : '';
-    const progressLabel = `${modePrefix}${ORIENTATION_LABELS[hud.orientation]} · ${formatLocalePercent(hud.stageProgress)}`;
-    ctx.fillStyle = 'rgba(203, 213, 225, 0.78)';
-    ctx.font = '600 10px "JetBrains Mono", monospace';
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'bottom';
-    ctx.fillText(progressLabel, 12, height - 10);
-  }
-
   if (isPlaying) {
-    renderTouchActionControls(ctx, width, height, hud, pointer, hitboxes, elapsedTime);
+    renderRTypeBottomBar(ctx, width, height, hud, pointer, hitboxes, elapsedTime);
   }
 
   ctx.restore();
@@ -260,120 +211,6 @@ function renderBossHealthOverlay(
   ctx.fillText(formatLocalePercent(hud.bossHealthRatio), barX + barWidth - 10, barY + 6);
 
   drawMeterBar(ctx, barX + 10, barY + 20, barWidth - 20, 5, hud.bossHealthRatio, barColor);
-}
-
-function renderTouchActionControls(
-  ctx: CanvasRenderingContext2D,
-  viewportWidth: number,
-  viewportHeight: number,
-  hud: HudSnapshot,
-  pointer: CanvasPointerState,
-  hitboxes: CanvasButtonHitbox[],
-  elapsedTime: number
-): void {
-  const waveReady = hud.chargeRatio >= 0.45;
-  const fullCharge = hud.chargeRatio >= 0.98;
-  const isWideViewport = viewportWidth >= 540;
-  const waveWidth = isWideViewport ? 148 : 138;
-  const waveHeight = 54;
-  const waveRect: CanvasRect = {
-    x: viewportWidth - waveWidth - 14,
-    y: viewportHeight - waveHeight - 14,
-    width: waveWidth,
-    height: waveHeight,
-  };
-  const hovered = isRectHovered(waveRect, pointer);
-  const pulse = 0.5 + 0.5 * Math.sin(elapsedTime * 7);
-
-  ctx.save();
-  if (waveReady) {
-    ctx.shadowColor = fullCharge ? 'rgba(251, 191, 36, 0.5)' : 'rgba(56, 189, 248, 0.45)';
-    ctx.shadowBlur = hovered ? 16 : 8 + pulse * 6;
-  }
-
-  ctx.fillStyle = fullCharge
-    ? hovered
-      ? '#fde047'
-      : '#facc15'
-    : waveReady
-      ? hovered
-        ? '#38bdf8'
-        : '#0284c7'
-      : 'rgba(15, 23, 42, 0.88)';
-  ctx.strokeStyle = fullCharge
-    ? '#fef9c3'
-    : waveReady
-      ? '#bae6fd'
-      : 'rgba(71, 85, 105, 0.85)';
-  ctx.lineWidth = waveReady ? 2 : 1.2;
-  ctx.beginPath();
-  ctx.roundRect(waveRect.x, waveRect.y, waveRect.width, waveRect.height, 8);
-  ctx.fill();
-  ctx.stroke();
-  ctx.shadowBlur = 0;
-
-  const primaryText = fullCharge ? 'WAVE READY!' : waveReady ? 'LAUNCH WAVE' : 'CHARGING WAVE';
-  const chargePercentText = formatLocalePercent(hud.chargeRatio);
-  const waveKeyLabel = formatKeyCodeLabel(hud.controlBindings.wave);
-  const subText = isWideViewport
-    ? `${chargePercentText} · ${waveKeyLabel} / RMB`
-    : `${chargePercentText} · TAP`;
-
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillStyle = fullCharge ? '#090d16' : waveReady ? '#f8fafc' : '#94a3b8';
-  ctx.font = '700 12px "Chakra Petch", sans-serif';
-  ctx.fillText(primaryText, waveRect.x + waveRect.width / 2, waveRect.y + 16);
-
-  ctx.fillStyle = fullCharge
-    ? 'rgba(9, 13, 22, 0.82)'
-    : waveReady
-      ? 'rgba(224, 242, 254, 0.92)'
-      : '#64748b';
-  ctx.font = '700 9.5px "JetBrains Mono", monospace';
-  ctx.fillText(subText, waveRect.x + waveRect.width / 2, waveRect.y + 32);
-
-  const barPadding = 12;
-  const barX = waveRect.x + barPadding;
-  const barY = waveRect.y + waveRect.height - 11;
-  const barWidth = waveRect.width - barPadding * 2;
-  ctx.fillStyle = fullCharge ? 'rgba(9, 13, 22, 0.28)' : 'rgba(15, 23, 42, 0.65)';
-  ctx.fillRect(barX, barY, barWidth, 5);
-  ctx.fillStyle = fullCharge ? '#090d16' : waveReady ? '#e0f2fe' : '#38bdf8';
-  ctx.fillRect(barX, barY, barWidth * Math.max(0, Math.min(1, hud.chargeRatio)), 5);
-  ctx.restore();
-
-  hitboxes.push({
-    id: 'touch-wave',
-    rect: waveRect,
-    action: { type: 'fire-wave' },
-    disabled: !waveReady,
-  });
-
-  if (hud.hasForcePod) {
-    const podWidth = 96;
-    const podHeight = 54;
-    const podRect: CanvasRect = {
-      x: waveRect.x - podWidth - 10,
-      y: viewportHeight - podHeight - 14,
-      width: podWidth,
-      height: podHeight,
-    };
-    const podLabel = hud.forcePodAttached ? 'Orbit Pod' : 'Dock Pod';
-    drawCanvasButton(
-      ctx,
-      podRect,
-      podLabel,
-      'accent-orange',
-      isRectHovered(podRect, pointer),
-      false
-    );
-    hitboxes.push({
-      id: 'touch-pod',
-      rect: podRect,
-      action: { type: 'toggle-pod' },
-    });
-  }
 }
 
 function renderTutorialHud(
@@ -468,7 +305,7 @@ function renderTutorialHud(
   }
 
   if (!isComplete) {
-    renderTouchActionControls(ctx, width, height, hud, pointer, hitboxes, elapsedTime);
+    renderRTypeBottomBar(ctx, width, height, hud, pointer, hitboxes, elapsedTime);
   }
 
   ctx.restore();

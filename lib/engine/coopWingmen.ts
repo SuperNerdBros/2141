@@ -2,6 +2,7 @@ import {
   BARREL_ROLL_COOLDOWN,
   BARREL_ROLL_DURATION,
   PLAYER_HITBOX_RADIUS,
+  SHIP_SEQUENCE,
   SHIP_SPECS,
 } from './constants';
 import { getOrientationVectors, isSideScrollOrientation } from './orientation';
@@ -81,7 +82,8 @@ export function resolveWingmanSpawnPoint(
   const offsetIndex = slot - 1;
   const spread = (offsetIndex - 1) * 46;
   if (isSideScrollOrientation(orientation)) {
-    const startX = orientation === 'right-to-left' ? bounds.width * 0.8 : bounds.width * 0.2;
+    const vectors = getOrientationVectors(orientation);
+    const startX = vectors.forward.x < 0 ? bounds.width * 0.8 : bounds.width * 0.2;
     return {
       x: startX,
       y: Math.max(64, Math.min(bounds.height - 64, bounds.height * 0.5 + spread)),
@@ -102,7 +104,7 @@ export function createWingmanEntity(
   bounds: Bounds,
   orientation: StageOrientation
 ): WingmanEntity {
-  const spec = SHIP_SPECS[shipId] ?? SHIP_SPECS.viper;
+  const spec = SHIP_SPECS[shipId] ?? SHIP_SPECS[SHIP_SEQUENCE[0]];
   const spawn = resolveWingmanSpawnPoint(bounds, orientation, slot);
   const accentColor = WINGMAN_ACCENT_COLORS[slot % WINGMAN_ACCENT_COLORS.length];
 
@@ -161,7 +163,7 @@ export function stepWingman(
   const isDead = player.lives <= 0;
   if (isDead) return;
 
-  const spec = SHIP_SPECS[player.shipId] ?? SHIP_SPECS.viper;
+  const spec = SHIP_SPECS[player.shipId] ?? SHIP_SPECS[SHIP_SEQUENCE[0]];
   const input = wingman.input;
 
   player.thrusterPhase += dt * 16;
@@ -174,7 +176,7 @@ export function stepWingman(
 
   const clampedX = Math.max(-1, Math.min(1, input.moveX));
   const clampedY = Math.max(-1, Math.min(1, input.moveY));
-  const speed = (280 + (player.speedLevel - 1) * 32) * spec.speedMultiplier;
+  const speed = spec.baseSpeed + (player.speedLevel - 1) * 32;
 
   player.vx = clampedX * speed;
   player.vy = clampedY * speed;
@@ -201,8 +203,9 @@ export function stepWingman(
 
   if (player.hasForcePod) {
     const vectors = getOrientationVectors(orientation);
-    const targetPodX = player.x + vectors.forwardX * (player.forcePodAttached ? 30 : 88);
-    const targetPodY = player.y + vectors.forwardY * (player.forcePodAttached ? 30 : 88);
+    const podDistance = player.forcePodAttached ? 30 : 88;
+    const targetPodX = player.x + vectors.forward.x * podDistance;
+    const targetPodY = player.y + vectors.forward.y * podDistance;
     player.forcePodX += (targetPodX - player.forcePodX) * Math.min(1, dt * 10);
     player.forcePodY += (targetPodY - player.forcePodY) * Math.min(1, dt * 10);
     player.forcePodAngle += dt * 4;
@@ -220,30 +223,29 @@ function fireWingmanWeapon(
   spawnProjectile: WingmanCallbacks['spawnProjectile']
 ): void {
   const player = wingman.state;
-  const spec = SHIP_SPECS[player.shipId] ?? SHIP_SPECS.viper;
+  const spec = SHIP_SPECS[player.shipId] ?? SHIP_SPECS[SHIP_SEQUENCE[0]];
   const vectors = getOrientationVectors(orientation);
   const speed = 780;
-  const baseDamage = (player.weapon === 'laser' ? 18 : 13) * spec.damageMultiplier;
+  const baseDamage = player.weapon === 'laser' ? 18 : 13;
 
-  player.fireCooldown = Math.max(0.08, 0.145 / spec.fireRateMultiplier);
+  player.fireCooldown = 0.145;
   player.muzzleFlashTimer = 0.08;
 
   const offsets = player.weaponLevel >= 2 ? [-9, 9] : [0];
   for (const lateral of offsets) {
-    const spawnX = player.x + vectors.forwardX * 22 + vectors.lateralX * lateral;
-    const spawnY = player.y + vectors.forwardY * 22 + vectors.lateralY * lateral;
+    const spawnX = player.x + vectors.forward.x * 22 + vectors.cross.x * lateral;
+    const spawnY = player.y + vectors.forward.y * 22 + vectors.cross.y * lateral;
     spawnProjectile({
       fromPlayer: true,
       kind: player.weapon === 'laser' ? 'laser' : 'pulse',
       x: spawnX,
       y: spawnY,
-      vx: vectors.forwardX * speed,
-      vy: vectors.forwardY * speed,
+      vx: vectors.forward.x * speed,
+      vy: vectors.forward.y * speed,
       radius: player.weapon === 'laser' ? 5 : 4.5,
       damage: baseDamage,
       color: wingman.accentColor,
       piercing: player.weapon === 'laser',
-      homing: false,
       maxLife: 1.4,
     });
   }
@@ -282,7 +284,7 @@ export function resolveWingmanCollisions(
 
   if (!isProtected && !isRolling) {
     for (const enemy of enemies) {
-      if (!enemy.active) continue;
+      if (enemy.health <= 0) continue;
       const dx = enemy.x - player.x;
       const dy = enemy.y - player.y;
       const hitDist = player.radius + enemy.radius * 0.78;
@@ -334,12 +336,8 @@ function applyWingmanPowerUp(player: PlayerState, kind: PowerUpKind): void {
     player.hasForcePod = true;
     return;
   }
-  if (kind === 'life') {
-    player.lives = Math.min(player.maxLives, player.lives + 1);
-    return;
-  }
-  if (kind === 'laser' || kind === 'spread' || kind === 'missile') {
-    player.weapon = kind === 'laser' ? 'laser' : kind === 'missile' ? 'missile' : 'pulse';
+  if (kind === 'laser' || kind === 'spread' || kind === 'homing') {
+    player.weapon = kind;
     player.weaponLevel = Math.min(4, player.weaponLevel + 1);
   }
 }

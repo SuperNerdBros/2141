@@ -25,6 +25,7 @@ export type CanvasUiAction =
   | { type: 'fire-wave' }
   | { type: 'toggle-pod' }
   | { type: 'open-settings' }
+  | { type: 'open-online' }
   | { type: 'close-settings' }
   | { type: 'start-rebind'; controlAction: ControlActionId }
   | { type: 'apply-preset'; preset: ControlPresetId }

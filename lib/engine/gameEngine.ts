@@ -246,6 +246,7 @@ export class ShootEmUpSimulation {
 
   private player: PlayerState;
   private wingmen: WingmanEntity[] = [];
+  private onOpenOnline: (() => void) | null = null;
   private boss: BossEntity;
   private stars: StarEntity[] = [];
   private powerUps: PowerUpEntity[] = [];
@@ -418,6 +419,7 @@ export class ShootEmUpSimulation {
     }
 
     this.updatePlayer(dt);
+    this.updateWingmen(dt);
     this.emitActiveEngineTrails(dt);
     this.spawnScheduledWaves();
     this.spawnWallTurrets();
@@ -447,6 +449,7 @@ export class ShootEmUpSimulation {
       screenShake: this.screenShake,
       stars: this.stars,
       player: this.player,
+      wingmen: this.wingmen,
       enemies: this.pools.enemies.active,
       boss: this.boss,
       projectiles: this.pools.projectiles.active,
@@ -806,6 +809,8 @@ export class ShootEmUpSimulation {
       this.toggleForcePodLock();
     } else if (action.type === 'open-settings') {
       this.openSettings();
+    } else if (action.type === 'open-online') {
+      this.onOpenOnline?.();
     } else if (action.type === 'close-settings') {
       this.closeSettings();
     } else if (action.type === 'start-rebind') {
@@ -2916,6 +2921,7 @@ export class ShootEmUpSimulation {
     }
 
     this.resolvePowerUpPickups();
+    this.resolveWingmanCollisionsAll();
   }
 
   private resolveProjectileCollisions(): void {
@@ -3643,7 +3649,8 @@ export class ShootEmUpSimulation {
     this.spawnSpriteExplosion(player.lives <= 0 ? 'mega' : 'fireball', player.x, player.y, player.lives <= 0 ? 112 : 76);
     this.audio.playPlayerHit();
 
-    if (player.lives <= 0) {
+    const anyWingmanAlive = this.wingmen.some((wingman) => wingman.state.lives > 0);
+    if (player.lives <= 0 && !anyWingmanAlive) {
       this.phase = 'GAME_OVER';
       this.inputController.resetTransientActions();
     }
@@ -4076,5 +4083,168 @@ export class ShootEmUpSimulation {
       settingsOpen: this.settingsOpen,
       listeningControlAction: this.listeningControlAction,
     };
+  }
+
+  setOnOpenOnline(callback: (() => void) | null): void {
+    this.onOpenOnline = callback;
+  }
+
+  getPhase(): GamePhase {
+    return this.phase;
+  }
+
+  getSelectedShipId(): ShipId {
+    return this.selectedShipId;
+  }
+
+  getStageNumber(): number {
+    return this.blueprint.stageNumber;
+  }
+
+  isHostableRun(): boolean {
+    const isStandardMode = this.runMode !== 'daily';
+    const isActiveOrPaused = this.phase === 'PLAYING' || this.phase === 'PAUSED';
+    return isStandardMode && isActiveOrPaused;
+  }
+
+  addWingman(id: string, shipId: ShipId, callsign: string): WingmanEntity | null {
+    const existing = this.wingmen.find((item) => item.id === id);
+    if (existing) return existing;
+    const usedSlots = new Set(this.wingmen.map((item) => item.slot));
+    let freeSlot = -1;
+    for (let slot = 1; slot < MAX_COOP_PLAYERS; slot += 1) {
+      if (!usedSlots.has(slot)) {
+        freeSlot = slot;
+        break;
+      }
+    }
+    if (freeSlot < 0) return null;
+    const wingman = createWingmanEntity(
+      id,
+      freeSlot,
+      shipId,
+      callsign,
+      this.bounds,
+      this.blueprint.orientation
+    );
+    this.wingmen.push(wingman);
+    return wingman;
+  }
+
+  removeWingman(id: string): void {
+    this.wingmen = this.wingmen.filter((item) => item.id !== id);
+  }
+
+  clearWingmen(): void {
+    this.wingmen = [];
+  }
+
+  applyWingmanInput(id: string, input: WingmanInput): void {
+    const wingman = this.wingmen.find((item) => item.id === id);
+    if (!wingman) return;
+    wingman.input = input;
+  }
+
+  getCoopRoster(hostCallsign: string, localId: string): CoopRosterEntry[] {
+    const hostEntry: CoopRosterEntry = {
+      id: 'host',
+      slot: 0,
+      callsign: hostCallsign || 'P1',
+      shipId: this.player.shipId,
+      accentColor: WINGMAN_ACCENT_COLORS[0],
+      lives: Math.max(0, this.player.lives),
+      maxLives: this.player.maxLives,
+      isHost: true,
+      isLocal: localId === 'host',
+    };
+    const guestEntries: CoopRosterEntry[] = this.wingmen.map((wingman) => ({
+      id: wingman.id,
+      slot: wingman.slot,
+      callsign: wingman.callsign,
+      shipId: wingman.state.shipId,
+      accentColor: wingman.accentColor,
+      lives: Math.max(0, wingman.state.lives),
+      maxLives: wingman.state.maxLives,
+      isHost: false,
+      isLocal: wingman.id === localId,
+    }));
+    return [hostEntry, ...guestEntries];
+  }
+
+  readLocalWingmanInput(): WingmanInput {
+    const state = this.inputState;
+    const pointerDelta = this.inputController.consumePointerDelta();
+    let moveX = (state.keyRight ? 1 : 0) - (state.keyLeft ? 1 : 0);
+    let moveY = (state.keyDown ? 1 : 0) - (state.keyUp ? 1 : 0);
+    if (moveX === 0 && Math.abs(pointerDelta.dx) > 0.25) {
+      moveX = Math.max(-1, Math.min(1, pointerDelta.dx / 12));
+    }
+    if (moveY === 0 && Math.abs(pointerDelta.dy) > 0.25) {
+      moveY = Math.max(-1, Math.min(1, pointerDelta.dy / 12));
+    }
+    const barrelRoll = state.barrelRollRequested;
+    const togglePod = state.podToggleRequested;
+    const waveCannon = state.wavePulseRequested;
+    state.barrelRollRequested = false;
+    state.podToggleRequested = false;
+    state.wavePulseRequested = false;
+
+    return {
+      moveX,
+      moveY,
+      firing: state.fireHeld || state.pointerActive,
+      barrelRoll,
+      waveCannon,
+      togglePod,
+    };
+  }
+
+  private updateWingmen(dt: number): void {
+    for (const wingman of this.wingmen) {
+      stepWingman(wingman, dt, this.bounds, this.blueprint.orientation, (config) =>
+        this.spawnProjectile(config)
+      );
+    }
+  }
+
+  private resolveWingmanCollisionsAll(): void {
+    for (const wingman of this.wingmen) {
+      resolveWingmanCollisions(
+        wingman,
+        this.pools.enemies.active,
+        this.pools.projectiles.active,
+        this.powerUps,
+        {
+          spawnProjectile: (config) => this.spawnProjectile(config),
+          onDeflectProjectile: (shot) => this.deflectEnemyProjectile(shot),
+          onWingmanHit: (x, y, shielded, fatal) => {
+            this.screenShake = Math.max(this.screenShake, shielded ? 5 : 8);
+            this.spawnExplosion(x, y, shielded ? '#22d3ee' : '#ef4444', shielded ? 10 : 16);
+            this.spawnSpriteExplosion(
+              shielded ? 'plasma-cyan' : fatal ? 'mega' : 'fireball',
+              x,
+              y,
+              fatal ? 96 : 68
+            );
+            this.audio.playPlayerHit();
+            const hostDead = this.player.lives <= 0;
+            const allWingmenDead = this.wingmen.every((item) => item.state.lives <= 0);
+            if (hostDead && allWingmenDead) {
+              this.phase = 'GAME_OVER';
+            }
+          },
+          onWingmanPickup: (pickedBy, kind) => {
+            this.audio.playPowerUp();
+            this.addScore(150, pickedBy.state.x, pickedBy.state.y - 16);
+            this.floatingTexts.add(
+              `${pickedBy.callsign} +${kind.toUpperCase()}`,
+              pickedBy.state.x,
+              pickedBy.state.y - 30,
+              pickedBy.accentColor
+            );
+          },
+        }
+      );
+    }
   }
 }

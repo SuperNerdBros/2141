@@ -240,6 +240,34 @@ export function drawGearGlyph(
   ctx.restore();
 }
 
+export function drawWifiGlyph(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  color: string
+): void {
+  ctx.save();
+  ctx.translate(cx, cy + 4);
+  ctx.strokeStyle = color;
+  ctx.fillStyle = color;
+  ctx.lineWidth = 1.8;
+  ctx.lineCap = 'round';
+
+  const startAngle = -Math.PI * 0.78;
+  const endAngle = -Math.PI * 0.22;
+
+  for (const radius of [9.5, 6.2, 3.2]) {
+    ctx.beginPath();
+    ctx.arc(0, 0, radius, startAngle, endAngle);
+    ctx.stroke();
+  }
+
+  ctx.beginPath();
+  ctx.arc(0, 0.4, 1.5, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+}
+
 export function drawArcadeOptionButton(
   ctx: CanvasRenderingContext2D,
   rect: CanvasRect,

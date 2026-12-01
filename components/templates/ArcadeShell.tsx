@@ -1,7 +1,11 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
+import { OnlineLobbyModal } from '@/components/organisms/OnlineLobbyModal';
 import { StudioSplash } from '@/components/templates/StudioSplash';
+import { OnlineRoomController } from '@/lib/network/onlineController';
+import { normalizeRoomCode } from '@/lib/network/playApi';
+import type { OnlineUiState } from '@/lib/network/types';
 import {
   FIXED_TIME_STEP,
   MAX_FRAME_DELTA,
@@ -115,6 +119,7 @@ export class GameEngine {
   readonly projectilePool: ObjectPool<ProjectileEntity>;
   readonly enemyPool: ObjectPool<EnemyEntity>;
   readonly explosionPool: ObjectPool<ExplosionEntity>;
+  readonly online: OnlineRoomController;
 
   private animationFrameId: number | null = null;
   private lastTimestamp = 0;
@@ -159,6 +164,7 @@ export class GameEngine {
       this.particleSystem,
       this.difficultyScaler
     );
+    this.online = new OnlineRoomController(this.simulation);
   }
 
   start(): void {
@@ -168,17 +174,27 @@ export class GameEngine {
     this.animationFrameId = window.requestAnimationFrame(this.frameLoop);
   }
 
+  setOnOpenOnline(callback: (() => void) | null): void {
+    this.simulation.setOnOpenOnline(callback);
+  }
+
   stop(): void {
     if (this.animationFrameId !== null) {
       window.cancelAnimationFrame(this.animationFrameId);
       this.animationFrameId = null;
     }
 
+    this.online.disconnect();
     this.simulation.detachListeners();
   }
 
   update(deltaSeconds: number): void {
     this.particleSystem.updateFrameBudget(deltaSeconds);
+    this.online.tick(deltaSeconds);
+    const isGuestViewingHost = this.online.isGuestActive();
+    if (isGuestViewingHost) {
+      return;
+    }
     this.accumulator += deltaSeconds;
     while (this.accumulator >= FIXED_TIME_STEP) {
       this.simulation.step(FIXED_TIME_STEP);
@@ -187,8 +203,17 @@ export class GameEngine {
   }
 
   render(): void {
-    const scene = this.simulation.buildRenderScene();
-    this.renderer.renderFrame(this.ctx, scene);
+    const localScene = this.simulation.buildRenderScene();
+    const guestScene = this.online.isGuestActive()
+      ? this.online.buildGuestRenderScene(
+          localScene.bounds,
+          this.particleSystem,
+          localScene.stars,
+          localScene.pointer,
+          localScene.hitboxes
+        )
+      : null;
+    this.renderer.renderFrame(this.ctx, guestScene ?? localScene);
     this.simulation.syncCursor();
   }
 
@@ -208,6 +233,10 @@ export function ArcadeShell() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   // Starts true on server and client so hydration matches; the splash itself honors `?nosplash`.
   const [splashing, setSplashing] = useState(true);
+  const [onlineController, setOnlineController] = useState<OnlineRoomController | null>(null);
+  const [onlineState, setOnlineState] = useState<OnlineUiState | null>(null);
+  const [lobbyOpen, setLobbyOpen] = useState(false);
+  const [initialRoomCode, setInitialRoomCode] = useState('');
 
   // The engine boots only after the splash, so skip keys/taps never reach the game.
   useEffect(() => {
@@ -220,10 +249,25 @@ export function ArcadeShell() {
     }
 
     const engine = new GameEngine(canvas);
+    engine.setOnOpenOnline(() => setLobbyOpen(true));
     engine.start();
     canvas.focus({ preventScroll: true });
 
+    const unsubscribe = engine.online.subscribe((nextState) => {
+      setOnlineState(nextState);
+    });
+    setOnlineController(engine.online);
+
+    const roomParam = new URLSearchParams(window.location.search).get('room') ?? '';
+    const validRoom = normalizeRoomCode(roomParam);
+    if (validRoom) {
+      setInitialRoomCode(validRoom);
+      setLobbyOpen(true);
+    }
+
     return () => {
+      unsubscribe();
+      setOnlineController(null);
       engine.stop();
     };
   }, [splashing]);
@@ -236,6 +280,16 @@ export function ArcadeShell() {
         aria-label="2141 arcade game canvas"
         className="fixed inset-0 block w-full h-full bg-[#060913] touch-none select-none outline-none"
       />
+      {!splashing && onlineController && onlineState && (
+        <OnlineLobbyModal
+          controller={onlineController}
+          state={onlineState}
+          isOpen={lobbyOpen}
+          initialRoomCode={initialRoomCode}
+          onOpenChange={setLobbyOpen}
+          onReturnFocusToCanvas={() => canvasRef.current?.focus({ preventScroll: true })}
+        />
+      )}
       {splashing && <StudioSplash onDone={() => setSplashing(false)} />}
     </>
   );
