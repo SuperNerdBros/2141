@@ -20,6 +20,7 @@ export type CanvasUiAction =
   | { type: 'restart' }
   | { type: 'main-menu' }
   | { type: 'next-stage' }
+  | { type: 'dismiss-unlock' }
   | { type: 'toggle-mute' }
   | { type: 'fire-wave' }
   | { type: 'toggle-pod' }

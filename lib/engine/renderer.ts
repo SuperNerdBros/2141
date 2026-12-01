@@ -1,3 +1,4 @@
+import { type FloatingText, rise, textAlpha } from './floatingTexts';
 import {
   BARREL_ROLL_DEFLECT_RADIUS,
   BARREL_ROLL_DURATION,
@@ -31,6 +32,7 @@ import type {
   StarEntity,
 } from './types';
 import { renderCanvasHud } from './ui/hudRenderer';
+import type { WingmanRenderState } from './coopWingmen';
 import { renderCanvasModalScreen } from './ui/screenRenderer';
 import type { CanvasButtonHitbox, CanvasPointerState } from './ui/types';
 
@@ -47,6 +49,7 @@ export interface RenderSceneState {
   screenShake: number;
   stars: StarEntity[];
   player: PlayerState;
+  wingmen?: readonly WingmanRenderState[];
   enemies: EnemyEntity[];
   boss: BossEntity;
   projectiles: ProjectileEntity[];
@@ -55,6 +58,7 @@ export interface RenderSceneState {
   explosions: ExplosionEntity[];
   bossWarningTimer: number;
   stageBannerTimer: number;
+  floatingTexts: readonly FloatingText[];
   showPlayer: boolean;
 }
 
@@ -96,6 +100,7 @@ export class ArcadeCanvasRenderer {
     }
 
     this.drawExplosions(ctx, scene);
+    this.drawFloatingTexts(ctx, scene);
     scene.particleSystem.renderLayer(ctx, ParticleLayer.Foreground);
     this.drawStageBanner(ctx, scene);
     this.drawBossWarning(ctx, scene);
@@ -214,13 +219,26 @@ export class ArcadeCanvasRenderer {
 
     const safeBiomeIndex = biomeIndex % this.atlas.biomes.length;
     const biomeAtlas = this.atlas.biomes[safeBiomeIndex];
-    const biomePattern = isDiagonal ? null : this.resolveBiomePattern(ctx, biomeIndex);
-    const patternSpan = isSideScrollOrientation(orientation)
+    const biomePattern = this.resolveBiomePattern(ctx, biomeIndex);
+    const patternSpan = isDiagonal || isSideScrollOrientation(orientation)
       ? Math.max(1, biomeAtlas.patternCanvas.width)
       : Math.max(1, biomeAtlas.patternCanvas.height);
     const scrollMod = scrollDistance % patternSpan;
-    const patternTranslateX = vectors.scroll.x * scrollMod;
-    const patternTranslateY = vectors.scroll.y * scrollMod;
+
+    // Straight stages slide the tiles along the screen axis. Diagonal stages turn the tiles to run
+    // along the corridor, anchored at its start, and slide them the same way the walls move.
+    const corridorOrigin = mapPoint(0, 0);
+    const corridorAhead = mapPoint(1, 0);
+    const corridorAngle = Math.atan2(corridorAhead.y - corridorOrigin.y, corridorAhead.x - corridorOrigin.x);
+    const applyPatternTransform = (patternCtx: CanvasRenderingContext2D): void => {
+      if (isDiagonal) {
+        patternCtx.translate(corridorOrigin.x, corridorOrigin.y);
+        patternCtx.rotate(corridorAngle);
+        patternCtx.translate(-scrollMod, 0);
+      } else {
+        patternCtx.translate(vectors.scroll.x * scrollMod, vectors.scroll.y * scrollMod);
+      }
+    };
 
     this.drawSingleWall(
       ctx,
@@ -237,8 +255,7 @@ export class ArcadeCanvasRenderer {
       isDiagonal,
       mapPoint,
       biomePattern,
-      patternTranslateX,
-      patternTranslateY
+      applyPatternTransform
     );
     this.drawSingleWall(
       ctx,
@@ -255,8 +272,7 @@ export class ArcadeCanvasRenderer {
       isDiagonal,
       mapPoint,
       biomePattern,
-      patternTranslateX,
-      patternTranslateY
+      applyPatternTransform
     );
 
     ctx.lineWidth = 2.5;
@@ -300,8 +316,7 @@ export class ArcadeCanvasRenderer {
     isDiagonal: boolean,
     mapPoint: (along: number, cross: number) => { x: number; y: number },
     biomePattern: CanvasPattern | null,
-    patternOffsetX: number,
-    patternOffsetY: number
+    applyPatternTransform: (patternCtx: CanvasRenderingContext2D) => void
   ): void {
     const outerCross = isNearWall ? -outerPad : crossLength + outerPad;
     ctx.beginPath();
@@ -325,14 +340,11 @@ export class ArcadeCanvasRenderer {
     if (biomePattern) {
       ctx.save();
       ctx.clip();
-      ctx.translate(patternOffsetX, patternOffsetY);
+      applyPatternTransform(ctx);
       ctx.fillStyle = biomePattern;
-      ctx.fillRect(
-        -patternOffsetX - bounds.width,
-        -patternOffsetY - bounds.height,
-        bounds.width * 3,
-        bounds.height * 3
-      );
+      // Big enough to cover the clipped wall however the tiles are turned or slid.
+      const reach = (bounds.width + bounds.height) * 2;
+      ctx.fillRect(-reach, -reach, reach * 2, reach * 2);
       ctx.restore();
     } else if (isDiagonal) {
       const midAlong = alongLength * 0.5;
@@ -409,7 +421,39 @@ export class ArcadeCanvasRenderer {
   }
 
   private drawPlayerAndPod(ctx: CanvasRenderingContext2D, scene: RenderSceneState): void {
-    const { player, blueprint, elapsedTime } = scene;
+    const hasWingmen = Boolean(scene.wingmen && scene.wingmen.length > 0);
+    if (scene.player.lives > 0) {
+      this.drawSingleShipAndPod(
+        ctx,
+        scene.player,
+        scene.blueprint,
+        scene.elapsedTime,
+        hasWingmen ? 'P1' : undefined,
+        hasWingmen ? '#38bdf8' : undefined
+      );
+    }
+    if (!scene.wingmen) return;
+    for (const wingman of scene.wingmen) {
+      if (wingman.state.lives <= 0) continue;
+      this.drawSingleShipAndPod(
+        ctx,
+        wingman.state,
+        scene.blueprint,
+        scene.elapsedTime,
+        wingman.callsign,
+        wingman.accentColor
+      );
+    }
+  }
+
+  private drawSingleShipAndPod(
+    ctx: CanvasRenderingContext2D,
+    player: PlayerState,
+    blueprint: StageBlueprint,
+    elapsedTime: number,
+    badgeLabel?: string,
+    accentColor?: string
+  ): void {
     const isTopDownStage = !isSideScrollOrientation(blueprint.orientation);
     const isDescent = blueprint.orientation === 'top-to-bottom';
 
@@ -417,10 +461,6 @@ export class ArcadeCanvasRenderer {
     const blinkHidden = isInvulnerable && Math.floor(elapsedTime * 18) % 2 === 0;
     if (blinkHidden) {
       return;
-    }
-
-    if (player.hasForcePod) {
-      this.drawForcePod(ctx, player, elapsedTime);
     }
 
     if (player.bitDrones.length > 0) {
@@ -501,6 +541,27 @@ export class ArcadeCanvasRenderer {
     }
 
     ctx.restore();
+
+    // The pod goes on last so the wave-cannon charge swirl at the nose never hides it.
+    if (player.hasForcePod) {
+      this.drawForcePod(ctx, player, elapsedTime);
+    }
+
+    if (badgeLabel && accentColor) {
+      ctx.save();
+      ctx.font = '700 10px "JetBrains Mono", monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'bottom';
+      ctx.fillStyle = 'rgba(7, 9, 15, 0.72)';
+      const tagWidth = Math.max(28, ctx.measureText(badgeLabel).width + 10);
+      ctx.fillRect(player.x - tagWidth * 0.5, player.y - 38, tagWidth, 14);
+      ctx.strokeStyle = accentColor;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(player.x - tagWidth * 0.5, player.y - 38, tagWidth, 14);
+      ctx.fillStyle = accentColor;
+      ctx.fillText(badgeLabel, player.x, player.y - 26);
+      ctx.restore();
+    }
   }
 
   private drawBarrelRollAura(
@@ -620,6 +681,33 @@ export class ArcadeCanvasRenderer {
     if (enemy.kind === 'bomber') {
       return isTopDownStage ? { width: 50, height: 54 } : { width: 52, height: 42 };
     }
+    if (enemy.kind === 'swooper') {
+      return isTopDownStage ? { width: 38, height: 38 } : { width: 42, height: 30 };
+    }
+    if (enemy.kind === 'weaver') {
+      return isTopDownStage ? { width: 34, height: 34 } : { width: 38, height: 27 };
+    }
+    if (enemy.kind === 'lancer') {
+      return isTopDownStage ? { width: 32, height: 46 } : { width: 49, height: 27 };
+    }
+    if (enemy.kind === 'mine-layer') {
+      return isTopDownStage ? { width: 49, height: 49 } : { width: 57, height: 38 };
+    }
+    if (enemy.kind === 'splitter') {
+      return isTopDownStage ? { width: 42, height: 42 } : { width: 46, height: 38 };
+    }
+    if (enemy.kind === 'splitter-shard') {
+      return isTopDownStage ? { width: 21, height: 21 } : { width: 23, height: 19 };
+    }
+    if (enemy.kind === 'sniper') {
+      return isTopDownStage ? { width: 38, height: 42 } : { width: 46, height: 34 };
+    }
+    if (enemy.kind === 'shield-bearer') {
+      return isTopDownStage ? { width: 49, height: 49 } : { width: 53, height: 46 };
+    }
+    if (enemy.kind === 'gunship') {
+      return isTopDownStage ? { width: 76, height: 84 } : { width: 84, height: 53 };
+    }
     return { width: 34, height: 34 };
   }
 
@@ -647,6 +735,16 @@ export class ArcadeCanvasRenderer {
       if (!isTopDownStage && enemy.kind === 'turret') {
         this.applyHorizontalTurretTransform(ctx, enemy.anchorSide, enemy.x, scene.player.x);
       } else {
+        if (enemy.turnAngle !== 0) {
+          // Face the flight heading. Side-view art heading backwards is mirrored, not drawn upside down.
+          const isHeadingBackwards = Math.cos(enemy.turnAngle) < 0;
+          if (!isTopDownStage && isHeadingBackwards) {
+            ctx.scale(-1, 1);
+            ctx.rotate(-(enemy.turnAngle - Math.PI));
+          } else {
+            ctx.rotate(enemy.turnAngle);
+          }
+        }
         this.applyOrientationSpriteTransform(ctx, orientation);
       }
 
@@ -956,6 +1054,30 @@ export class ArcadeCanvasRenderer {
       this.animator.drawFrame(ctx, strip, frameIndex, explosion.size, explosion.size, false);
       ctx.restore();
     }
+  }
+
+  /** "+N XP" pops and level-up shouts: pixel font, dark outline, rising then fading. */
+  private drawFloatingTexts(ctx: CanvasRenderingContext2D, scene: RenderSceneState): void {
+    if (scene.floatingTexts.length === 0) {
+      return;
+    }
+    ctx.save();
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.lineJoin = 'round';
+    for (const item of scene.floatingTexts) {
+      const isLarge = item.size === 'large';
+      const x = Math.round(Math.max(40, Math.min(scene.bounds.width - 40, item.x)));
+      const y = Math.round(item.y - rise(item.age) - item.lift);
+      ctx.globalAlpha = textAlpha(item);
+      ctx.font = `700 ${isLarge ? 11 : 8}px "Press Start 2P", monospace`;
+      ctx.lineWidth = isLarge ? 4 : 3;
+      ctx.strokeStyle = 'rgba(7, 9, 15, 0.95)';
+      ctx.strokeText(item.text, x, y);
+      ctx.fillStyle = item.color;
+      ctx.fillText(item.text, x, y);
+    }
+    ctx.restore();
   }
 
   private drawStageBanner(ctx: CanvasRenderingContext2D, scene: RenderSceneState): void {

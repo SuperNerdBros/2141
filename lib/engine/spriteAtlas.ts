@@ -1,5 +1,8 @@
 import type { EnemyKind, ExplosionKind, PowerUpKind, ShipId } from './types';
 
+/** terrain_biome_0..19.png, one per stage theme. */
+const BIOME_TILESET_COUNT = 20;
+
 export interface SpriteStrip {
   image: HTMLCanvasElement;
   flash: HTMLCanvasElement;
@@ -216,6 +219,9 @@ export function createSpriteAtlas(): SpriteAtlas {
       earthcat: loadSpriteStrip('/assets/sprites/ship_earthcat.png', 64, 46, 5, '#34d399'),
       thundersaur: loadSpriteStrip('/assets/sprites/ship_thundersaur.png', 66, 48, 5, '#facc15'),
       firebird: loadSpriteStrip('/assets/sprites/ship_firebird.png', 64, 46, 5, '#f97316'),
+      vanguard: loadSpriteStrip('/assets/sprites/ship_vanguard.png', 64, 46, 5, '#60a5fa'),
+      valkyrie: loadSpriteStrip('/assets/sprites/ship_valkyrie.png', 64, 46, 5, '#f43f5e'),
+      titan: loadSpriteStrip('/assets/sprites/ship_titan.png', 66, 48, 5, '#f59e0b'),
     },
     shipsTopDown: {
       nighthawk: loadSpriteStrip('/assets/sprites/ship_nighthawk_topdown.png', 58, 58, 5, '#a78bfa'),
@@ -223,6 +229,9 @@ export function createSpriteAtlas(): SpriteAtlas {
       earthcat: loadSpriteStrip('/assets/sprites/ship_earthcat_topdown.png', 58, 58, 5, '#34d399'),
       thundersaur: loadSpriteStrip('/assets/sprites/ship_thundersaur_topdown.png', 60, 60, 5, '#facc15'),
       firebird: loadSpriteStrip('/assets/sprites/ship_firebird_topdown.png', 58, 58, 5, '#f97316'),
+      vanguard: loadSpriteStrip('/assets/sprites/ship_vanguard_topdown.png', 58, 58, 5, '#60a5fa'),
+      valkyrie: loadSpriteStrip('/assets/sprites/ship_valkyrie_topdown.png', 58, 58, 5, '#f43f5e'),
+      titan: loadSpriteStrip('/assets/sprites/ship_titan_topdown.png', 60, 60, 5, '#f59e0b'),
     },
     forcePod: loadSpriteStrip('/assets/sprites/force_pod.png', 40, 40, 4, '#f97316'),
     bitShield: loadSpriteStrip('/assets/sprites/bit_shield.png', 36, 36, 4, '#22d3ee'),
@@ -234,6 +243,15 @@ export function createSpriteAtlas(): SpriteAtlas {
       carrier: loadSpriteStrip('/assets/sprites/enemy_carrier.png', 72, 48, 3, '#475569'),
       bomber: loadSpriteStrip('/assets/sprites/enemy_bomber.png', 56, 44, 3, '#f97316'),
       'supply-pod': loadSpriteStrip('/assets/sprites/enemy_supply.png', 36, 36, 4, '#10b981'),
+      swooper: loadSpriteStrip('/assets/sprites/enemy_swooper.png', 44, 32, 4, '#ef4444'),
+      weaver: loadSpriteStrip('/assets/sprites/enemy_weaver.png', 40, 28, 4, '#84cc16'),
+      lancer: loadSpriteStrip('/assets/sprites/enemy_lancer.png', 52, 28, 4, '#22d3ee'),
+      'mine-layer': loadSpriteStrip('/assets/sprites/enemy_mine_layer.png', 60, 40, 4, '#f59e0b'),
+      splitter: loadSpriteStrip('/assets/sprites/enemy_splitter.png', 48, 40, 4, '#f97316'),
+      'splitter-shard': loadSpriteStrip('/assets/sprites/enemy_splitter_shard.png', 24, 20, 4, '#f97316'),
+      sniper: loadSpriteStrip('/assets/sprites/enemy_sniper.png', 48, 36, 4, '#67e8f9'),
+      'shield-bearer': loadSpriteStrip('/assets/sprites/enemy_shield_bearer.png', 56, 48, 4, '#f97316'),
+      gunship: loadSpriteStrip('/assets/sprites/enemy_gunship.png', 88, 56, 4, '#f43f5e'),
     },
     enemiesTopDown: {
       drone: loadSpriteStrip('/assets/sprites/enemy_drone_topdown.png', 42, 40, 3, '#ef4444'),
@@ -242,6 +260,15 @@ export function createSpriteAtlas(): SpriteAtlas {
       carrier: loadSpriteStrip('/assets/sprites/enemy_carrier_topdown.png', 68, 72, 3, '#475569'),
       bomber: loadSpriteStrip('/assets/sprites/enemy_bomber_topdown.png', 52, 56, 3, '#f97316'),
       'supply-pod': loadSpriteStrip('/assets/sprites/enemy_supply_topdown.png', 36, 36, 4, '#10b981'),
+      swooper: loadSpriteStrip('/assets/sprites/enemy_swooper_topdown.png', 40, 40, 4, '#ef4444'),
+      weaver: loadSpriteStrip('/assets/sprites/enemy_weaver_topdown.png', 36, 36, 4, '#84cc16'),
+      lancer: loadSpriteStrip('/assets/sprites/enemy_lancer_topdown.png', 34, 48, 4, '#22d3ee'),
+      'mine-layer': loadSpriteStrip('/assets/sprites/enemy_mine_layer_topdown.png', 52, 52, 4, '#f59e0b'),
+      splitter: loadSpriteStrip('/assets/sprites/enemy_splitter_topdown.png', 44, 44, 4, '#f97316'),
+      'splitter-shard': loadSpriteStrip('/assets/sprites/enemy_splitter_shard_topdown.png', 22, 22, 4, '#f97316'),
+      sniper: loadSpriteStrip('/assets/sprites/enemy_sniper_topdown.png', 40, 44, 4, '#67e8f9'),
+      'shield-bearer': loadSpriteStrip('/assets/sprites/enemy_shield_bearer_topdown.png', 52, 52, 4, '#f97316'),
+      gunship: loadSpriteStrip('/assets/sprites/enemy_gunship_topdown.png', 80, 88, 4, '#f43f5e'),
     },
     bossCore: loadSpriteStrip('/assets/sprites/boss_core.png', 128, 96, 4, '#64748b'),
     bossCoreTopDown: loadSpriteStrip('/assets/sprites/boss_core_topdown.png', 124, 120, 4, '#64748b'),
@@ -274,12 +301,7 @@ export function createSpriteAtlas(): SpriteAtlas {
     enemyOrb: loadSpriteStrip('/assets/sprites/fx_enemy_orb.png', 32, 32, 4, '#ef4444'),
     enemyMine: loadSpriteStrip('/assets/sprites/fx_enemy_mine.png', 40, 40, 4, '#64748b'),
     bossBeam: loadSpriteStrip('/assets/sprites/fx_boss_beam.png', 96, 44, 4, '#f97316'),
-    biomes: [
-      loadBiomeTileAtlas(0),
-      loadBiomeTileAtlas(1),
-      loadBiomeTileAtlas(2),
-      loadBiomeTileAtlas(3),
-    ],
+    biomes: Array.from({ length: BIOME_TILESET_COUNT }, (_, index) => loadBiomeTileAtlas(index)),
     titleLogo: loadSpriteStrip('/assets/sprites/title_logo.png', 480, 151, 1, '#f59e0b'),
   };
 }

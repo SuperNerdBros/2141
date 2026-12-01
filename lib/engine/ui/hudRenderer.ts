@@ -58,14 +58,23 @@ export function renderCanvasHud(
 
   ctx.fillStyle = '#94a3b8';
   ctx.font = '500 10px "DM Sans", sans-serif';
-  ctx.fillText('Score', cursorX, midY);
-  cursorX += 32;
+  ctx.fillText('XP', cursorX, midY);
+  cursorX += 18;
 
   const formattedScore = formatLocaleNumber(hud.score);
   ctx.fillStyle = '#fbbf24';
   ctx.font = '700 12px "JetBrains Mono", monospace';
   ctx.fillText(formattedScore, cursorX, midY + 0.5);
-  cursorX += Math.max(46, ctx.measureText(formattedScore).width + 14);
+  cursorX += Math.max(46, ctx.measureText(formattedScore).width + 12);
+
+  // Pilot level for this ship, with progress to the next level underneath.
+  const levelLabel = `LV ${formatLocaleNumber(hud.pilotLevel)}`;
+  ctx.fillStyle = '#67e8f9';
+  ctx.font = '700 11px "JetBrains Mono", monospace';
+  ctx.fillText(levelLabel, cursorX, midY - 2);
+  const levelWidth = Math.max(34, ctx.measureText(levelLabel).width);
+  drawMeterBar(ctx, cursorX, midY + 6, levelWidth, 3, hud.pilotXpFraction, '#67e8f9');
+  cursorX += levelWidth + 14;
 
   if (isWideViewport) {
     const isDailyRun = hud.runMode === 'daily';

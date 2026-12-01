@@ -105,18 +105,53 @@ function buildWaveSchedule(
   const waveSpacing = Math.max(145, Math.round(baseSpacing / spawnDensityMultiplier));
   const firstWaveDistance = 240;
   const lastWaveDistance = totalLength * 0.88;
+  // New formations join as stages climb, so early stages stay readable.
   const combatPatterns: WaveEvent['pattern'][] = [
     'sine-squad',
     'pincer',
     'carrier-escort',
     'bomber-line',
+    'v-sweep',
+    'snake-chain',
   ];
+  if (stageNumber >= 2) {
+    combatPatterns.push('loop-dive', 'wall-crawlers');
+  }
+  if (stageNumber >= 2) {
+    combatPatterns.push('lancer-strike', 'splitter-drift');
+  }
+  if (stageNumber >= 3) {
+    combatPatterns.push('rear-swarm', 'mine-pass', 'shield-wall');
+  }
+  if (stageNumber >= 4) {
+    combatPatterns.push('sniper-nest');
+  }
+  // One ambush per stage from stage 2, at about the halfway mark.
+  const ambushDistance = stageNumber >= 2 ? totalLength * 0.5 : Number.POSITIVE_INFINITY;
+  let ambushPlaced = false;
+  let gunshipPlaced = false;
 
   let waveIndex = 0;
 
   for (let distance = firstWaveDistance; distance <= lastWaveDistance; distance += waveSpacing) {
     const isSupplyMilestone = waveIndex > 0 && waveIndex % 3 === 0;
-    const pattern = isSupplyMilestone ? 'supply-run' : rng.pick(combatPatterns);
+    const isAmbush = !ambushPlaced && !isSupplyMilestone && distance >= ambushDistance;
+    if (isAmbush) {
+      ambushPlaced = true;
+    }
+    // From stage 3 a gunship mini-boss raids at about three-quarters of the way.
+    const isGunshipRaid =
+      stageNumber >= 3 && !gunshipPlaced && !isSupplyMilestone && !isAmbush && distance >= totalLength * 0.75;
+    if (isGunshipRaid) {
+      gunshipPlaced = true;
+    }
+    const pattern = isAmbush
+      ? 'ambush'
+      : isGunshipRaid
+        ? 'gunship-raid'
+        : isSupplyMilestone
+          ? 'supply-run'
+          : rng.pick(combatPatterns);
     const baseCount = pattern === 'carrier-escort' ? 3 : pattern === 'supply-run' ? 2 : 4;
     const rawCount = baseCount + Math.min(3, Math.floor(stageNumber / 2));
     const scaledCount = isSupplyMilestone
@@ -147,7 +182,8 @@ export function generateStageBlueprint(
   const orientation = resolveStageOrientation(stageNumber, preferredStartOrientation);
   const paletteIndex = (stageNumber - 1) % BIOME_PALETTES.length;
   const bossNameIndex = (stageNumber - 1) % BOSS_NAMES.length;
-  const totalLength = 3400 + stageNumber * 420;
+  // About 80s of flight before the boss on stage 1, growing to ~100s by stage 10 (scroll speed rises too).
+  const totalLength = 8000 + stageNumber * 900;
   const scrollSpeed = 112 + Math.min(58, (stageNumber - 1) * 10);
   const segmentSpacing = 44;
 

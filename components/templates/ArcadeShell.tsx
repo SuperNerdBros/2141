@@ -67,6 +67,10 @@ function createEmptyEnemy(): EnemyEntity {
     anchorSide: 'none',
     hitFlashTimer: 0,
     guaranteedDrop: false,
+    flight: 'cruise',
+    flightA: 0,
+    flightB: 0,
+    turnAngle: 0,
   };
 }
 
@@ -76,6 +80,10 @@ function resetEnemy(item: EnemyEntity): void {
   item.muzzleFlashTimer = 0;
   item.guaranteedDrop = false;
   item.anchorSide = 'none';
+  item.flight = 'cruise';
+  item.flightA = 0;
+  item.flightB = 0;
+  item.turnAngle = 0;
 }
 
 function createEmptyExplosion(): ExplosionEntity {

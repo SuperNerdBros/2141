@@ -28,8 +28,20 @@ import {
   type ControlBindings,
   type ControlPresetId,
 } from './controlBindings';
+import {
+  createWingmanEntity,
+  MAX_COOP_PLAYERS,
+  resolveWingmanCollisions,
+  stepWingman,
+  WINGMAN_ACCENT_COLORS,
+  type CoopRosterEntry,
+  type WingmanEntity,
+  type WingmanInput,
+} from './coopWingmen';
 import type { DifficultyScaler } from './difficultyScaler';
+import { FloatingTexts } from './floatingTexts';
 import { createInitialInputState, InputController } from './inputController';
+import { bossTrack, MusicDirector, stageTrack, TITLE_TRACK, TUTORIAL_TRACK } from './musicDirector';
 import type { ObjectPool } from './objectPool';
 import {
   getAlongAndCrossCoordinates,
@@ -39,6 +51,18 @@ import {
   toWorldPoint,
 } from './orientation';
 import type { ParticleSystem } from './particleSystem';
+import {
+  addPilotXp,
+  nextPerkLabel,
+  type PilotLevelBook,
+  pilotBonusLives,
+  pilotFor,
+  pilotSpeedMultiplier,
+  pilotStartingWeaponLevel,
+  readStoredPilotLevels,
+  writeStoredPilotLevels,
+  xpBarFraction,
+} from './pilotLevels';
 import { generateStageBlueprint, sampleTerrainThicknessAt } from './proceduralLevel';
 import {
   deriveDailyStageSeed,
@@ -47,6 +71,14 @@ import {
   resolveDailyStartOrientation,
 } from './random';
 import type { RenderSceneState } from './renderer';
+import {
+  isShipUnlocked,
+  type PilotProgress,
+  readStoredProgress,
+  recordStageClear,
+  shipLockHint,
+  writeStoredProgress,
+} from './shipUnlocks';
 import type { SpriteAnimator } from './spriteAnimator';
 import {
   buildTutorialSnapshot,
@@ -62,6 +94,7 @@ import type {
   Bounds,
   EnemyEntity,
   EnemyKind,
+  WaveEvent,
   ExplosionEntity,
   ExplosionKind,
   GamePhase,
@@ -159,6 +192,7 @@ export class ShootEmUpSimulation {
   private readonly particleSystem: ParticleSystem;
   private readonly difficultyScaler: DifficultyScaler;
   private readonly audio: ArcadeAudioSynth;
+  private readonly music: MusicDirector;
   private readonly inputState: InputState;
   private readonly inputController: InputController;
   private readonly activeHitboxes: CanvasButtonHitbox[] = [];
@@ -175,7 +209,7 @@ export class ShootEmUpSimulation {
   private dailySeed = getDailySeedForDate(this.dailyDateKey);
   private dailyHighScore = 0;
   private preferredStartOrientation: StageOrientation = 'horizontal';
-  private selectedShipId: ShipId = 'nighthawk';
+  private selectedShipId: ShipId = 'valkyrie';
   private bounds: Bounds = { width: 746, height: SHORT_AXIS_LOGICAL_SIZE };
   private blueprint: StageBlueprint;
   private scrollDistance = 0;
@@ -201,12 +235,17 @@ export class ShootEmUpSimulation {
   private stagePickupsCollected = 0;
   private stageDeflections = 0;
   private lastStageClearSummary: StageClearSummary | null = null;
+  private pilotProgress: PilotProgress;
+  private newlyUnlockedShips: ShipId[] = [];
+  private pilotBook: PilotLevelBook;
+  private readonly floatingTexts = new FloatingTexts();
 
   private controlBindings: ControlBindings = { ...DEFAULT_CONTROL_BINDINGS };
   private settingsOpen = false;
   private listeningControlAction: ControlActionId | null = null;
 
   private player: PlayerState;
+  private wingmen: WingmanEntity[] = [];
   private boss: BossEntity;
   private stars: StarEntity[] = [];
   private powerUps: PowerUpEntity[] = [];
@@ -227,6 +266,9 @@ export class ShootEmUpSimulation {
     this.particleSystem = particleSystem;
     this.difficultyScaler = difficultyScaler;
     this.audio = new ArcadeAudioSynth();
+    this.music = new MusicDirector();
+    this.pilotProgress = readStoredProgress();
+    this.pilotBook = readStoredPilotLevels();
     this.controlBindings = readStoredControlBindings();
     this.inputState = createInitialInputState();
     this.inputController = new InputController(this.inputState, this.controlBindings);
@@ -266,6 +308,8 @@ export class ShootEmUpSimulation {
           getCurrentTutorialStepSpec(this.tutorialState).id === 'complete';
         if (this.phase === 'TITLE_MENU' || this.phase === 'GAME_OVER' || isTutorialComplete) {
           this.startNewGame(this.preferredStartOrientation);
+        } else if (this.phase === 'STAGE_CLEAR' && this.newlyUnlockedShips.length > 0) {
+          this.dismissUnlockReveal();
         } else if (this.phase === 'STAGE_CLEAR') {
           this.advanceToNextStage();
         } else if (this.phase === 'PAUSED') {
@@ -295,10 +339,13 @@ export class ShootEmUpSimulation {
     window.removeEventListener('resize', this.handleWindowResize);
     window.visualViewport?.removeEventListener('resize', this.handleWindowResize);
     this.inputController.detach();
+    this.music.stop();
   }
 
   step(dt: number): void {
     this.elapsedTime += dt;
+    this.syncMusic(dt);
+    this.floatingTexts.update(dt);
     this.updateStarfield(dt);
 
     const isTitleDemo = this.phase === 'TITLE_MENU';
@@ -408,6 +455,7 @@ export class ShootEmUpSimulation {
       explosions: this.pools.explosions.active,
       bossWarningTimer: this.bossWarningTimer,
       stageBannerTimer: this.stageBannerTimer,
+      floatingTexts: this.floatingTexts.items,
       showPlayer: this.phase !== 'TITLE_MENU' && this.phase !== 'GAME_OVER',
     };
   }
@@ -463,6 +511,9 @@ export class ShootEmUpSimulation {
   }
 
   startNewGame(startOrientation?: StageOrientation): void {
+    if (!this.isSelectedShipFlyable()) {
+      return;
+    }
     if (startOrientation) {
       this.preferredStartOrientation = startOrientation;
     }
@@ -478,6 +529,9 @@ export class ShootEmUpSimulation {
   }
 
   startDailyRun(): void {
+    if (!this.isSelectedShipFlyable()) {
+      return;
+    }
     this.audio.unlock();
     this.audio.playUiSelect();
     this.difficultyScaler.resetForNewRun();
@@ -555,7 +609,17 @@ export class ShootEmUpSimulation {
     this.prepareCurrentTutorialStep();
   }
 
+  /** Each new ship gets its own reveal screen; the stage summary follows the last one. */
+  dismissUnlockReveal(): void {
+    this.audio.unlock();
+    this.audio.playUiSelect();
+    this.newlyUnlockedShips = this.newlyUnlockedShips.slice(1);
+  }
+
   advanceToNextStage(): void {
+    if (this.newlyUnlockedShips.length > 0) {
+      return;
+    }
     this.audio.unlock();
     const nextStageNumber = this.blueprint.stageNumber + 1;
     this.loadStage(nextStageNumber);
@@ -582,6 +646,7 @@ export class ShootEmUpSimulation {
 
   returnToTitle(): void {
     this.phase = 'TITLE_MENU';
+    this.floatingTexts.clear();
     this.resetStageTelemetry();
     this.lastStageClearSummary = null;
     this.pools.enemies.releaseAll();
@@ -606,7 +671,43 @@ export class ShootEmUpSimulation {
   }
 
   toggleMute(): boolean {
-    return this.audio.toggleMute();
+    const muted = this.audio.toggleMute();
+    this.music.setMuted(muted);
+    return muted;
+  }
+
+  /** A locked ship stays on show in the hangar but can't launch: buzz and stay on the title. */
+  private isSelectedShipFlyable(): boolean {
+    if (isShipUnlocked(this.selectedShipId, this.pilotProgress)) {
+      return true;
+    }
+    this.audio.unlock();
+    this.audio.playPlayerHit();
+    return false;
+  }
+
+  /** Title theme on the menu, a stage track per stage, a boss track from the warning siren on. */
+  private syncMusic(dt: number): void {
+    const isBossFight =
+      this.boss.active ||
+      this.bossWarningTimer > 0 ||
+      this.stageBossDefeatTimer > 0 ||
+      this.stageBossDefeatGraceTimer > 0;
+    const stageNumber = this.blueprint.stageNumber;
+
+    if (this.phase === 'TITLE_MENU') {
+      this.music.sync(TITLE_TRACK, 1, dt);
+    } else if (this.phase === 'TUTORIAL') {
+      this.music.sync(this.boss.active ? bossTrack(1) : TUTORIAL_TRACK, 0.8, dt);
+    } else if (this.phase === 'PLAYING') {
+      this.music.sync(isBossFight ? bossTrack(stageNumber) : stageTrack(stageNumber), 1, dt);
+    } else if (this.phase === 'PAUSED') {
+      this.music.sync(isBossFight ? bossTrack(stageNumber) : stageTrack(stageNumber), 0.3, dt);
+    } else if (this.phase === 'STAGE_CLEAR') {
+      this.music.sync(TITLE_TRACK, 0.6, dt);
+    } else {
+      this.music.sync(null, 0, dt);
+    }
   }
 
   private readonly handleWindowResize = (): void => {
@@ -695,6 +796,8 @@ export class ShootEmUpSimulation {
       this.returnToTitle();
     } else if (action.type === 'next-stage') {
       this.advanceToNextStage();
+    } else if (action.type === 'dismiss-unlock') {
+      this.dismissUnlockReveal();
     } else if (action.type === 'toggle-mute') {
       this.toggleMute();
     } else if (action.type === 'fire-wave') {
@@ -757,6 +860,8 @@ export class ShootEmUpSimulation {
 
   private createFreshPlayer(): PlayerState {
     const spec = SHIP_SPECS[this.selectedShipId];
+    const pilotLevel = pilotFor(this.pilotBook, spec.id).level;
+    const startingLives = spec.startingLives + pilotBonusLives(pilotLevel);
 
     return {
       shipId: spec.id,
@@ -767,11 +872,11 @@ export class ShootEmUpSimulation {
       bankAxis: 0,
       muzzleFlashTimer: 0,
       radius: PLAYER_HITBOX_RADIUS,
-      lives: spec.startingLives,
-      maxLives: Math.max(4, spec.startingLives),
+      lives: startingLives,
+      maxLives: Math.max(4, startingLives),
       hasShield: false,
       weapon: spec.startingWeapon,
-      weaponLevel: 1,
+      weaponLevel: pilotStartingWeaponLevel(pilotLevel),
       speedLevel: 1,
       fireCooldown: 0,
       chargeProgress: 0,
@@ -846,6 +951,8 @@ export class ShootEmUpSimulation {
   }
 
   private loadStage(stageNumber: number): void {
+    this.newlyUnlockedShips = [];
+    this.floatingTexts.clear();
     this.difficultyScaler.beginStage();
     this.resetStageTelemetry();
     this.lastStageClearSummary = null;
@@ -1057,7 +1164,8 @@ export class ShootEmUpSimulation {
 
     const pointerDelta = this.inputController.consumePointerDelta();
     const shipBaseSpeed = SHIP_SPECS[player.shipId].baseSpeed;
-    const moveSpeed = shipBaseSpeed + (player.speedLevel - 1) * PLAYER_SPEED_STEP;
+    const pilotSpeed = pilotSpeedMultiplier(pilotFor(this.pilotBook, player.shipId).level);
+    const moveSpeed = (shipBaseSpeed + (player.speedLevel - 1) * PLAYER_SPEED_STEP) * pilotSpeed;
 
     const keyboardAxisX = (this.inputState.keyRight ? 1 : 0) - (this.inputState.keyLeft ? 1 : 0);
     const keyboardAxisY = (this.inputState.keyDown ? 1 : 0) - (this.inputState.keyUp ? 1 : 0);
@@ -1519,7 +1627,132 @@ export class ShootEmUpSimulation {
           crossLength * (1 - wave.crossAnchorRatio)
         );
         this.spawnEnemy('interceptor', guardPos.x, guardPos.y, 0.5, false);
+      } else {
+        this.spawnFormation(wave, alongLength, crossLength);
       }
+    }
+  }
+
+  /** The newer formations, each flying one of the wave-assigned flight paths. */
+  private spawnFormation(wave: WaveEvent, alongLength: number, crossLength: number): void {
+    const { orientation } = this.blueprint;
+    const at = (along: number, cross: number) =>
+      toWorldFromDistance(orientation, this.bounds, along, Math.max(40, Math.min(crossLength - 40, cross)));
+    const anchorCross = crossLength * wave.crossAnchorRatio;
+
+    if (wave.pattern === 'v-sweep') {
+      // A V of drones, the leader's point aimed at the player.
+      const wingSize = Math.max(2, Math.min(3, Math.floor(wave.enemyCount / 2)));
+      for (let rank = -wingSize; rank <= wingSize; rank++) {
+        const pos = at(alongLength + 34 + Math.abs(rank) * 30, anchorCross + rank * 30);
+        const enemy = this.spawnEnemy('drone', pos.x, pos.y, 0, false);
+        enemy.flight = 'v-sweep';
+      }
+    } else if (wave.pattern === 'snake-chain') {
+      const segments = Math.max(5, Math.min(9, wave.enemyCount + 3));
+      const spacing = 26;
+      const segmentDelay = spacing / ENEMY_SPECS.drone.speed;
+      for (let slot = 0; slot < segments; slot++) {
+        const pos = at(alongLength + 30 + slot * spacing, anchorCross);
+        const kind: EnemyKind = this.blueprint.stageNumber >= 2 ? 'weaver' : 'drone';
+        const enemy = this.spawnEnemy(kind, pos.x, pos.y, -2.6 * segmentDelay * slot, slot === 0);
+        enemy.flight = 'snake';
+      }
+    } else if (wave.pattern === 'loop-dive') {
+      const count = Math.max(2, Math.min(5, wave.enemyCount));
+      for (let slot = 0; slot < count; slot++) {
+        const side = slot % 2 === 0 ? 1 : -1;
+        const pos = at(alongLength + 30 + slot * 46, crossLength * (side > 0 ? 0.3 : 0.7));
+        const kind: EnemyKind = this.blueprint.stageNumber >= 3 ? 'swooper' : 'interceptor';
+        const enemy = this.spawnEnemy(kind, pos.x, pos.y, slot, false);
+        enemy.flight = 'loop-dive';
+        enemy.flightA = side;
+      }
+    } else if (wave.pattern === 'rear-swarm') {
+      // They come from behind the player, so give a moment's warning.
+      const count = Math.max(2, Math.min(4, wave.enemyCount));
+      for (let slot = 0; slot < count; slot++) {
+        const pos = at(-30 - slot * 34, crossLength * (0.2 + (slot / Math.max(1, count - 1)) * 0.6));
+        const enemy = this.spawnEnemy('interceptor', pos.x, pos.y, slot * 0.9, false);
+        enemy.flight = 'from-behind';
+        enemy.fireTimer = 1.6 + slot * 0.3;
+      }
+      this.audio.playBossWarning();
+      this.floatingTexts.add('REAR CONTACT!', this.player.x, this.player.y - 34, '#f87171', 1.6, 'large');
+    } else if (wave.pattern === 'wall-crawlers') {
+      const count = Math.max(2, Math.min(4, Math.ceil(wave.enemyCount / 2)));
+      for (let slot = 0; slot < count; slot++) {
+        const side: 'near' | 'far' = slot % 2 === 0 ? 'near' : 'far';
+        const along = alongLength + 30 + slot * 60;
+        const wall = sampleTerrainThicknessAt(this.blueprint, Math.max(0, this.scrollDistance + along));
+        const cross = side === 'near' ? wall.near + 16 : crossLength - wall.far - 16;
+        const pos = toWorldFromDistance(orientation, this.bounds, along, cross);
+        const enemy = this.spawnEnemy('turret', pos.x, pos.y, slot, false, side);
+        enemy.flight = 'wall-crawl';
+      }
+    } else if (wave.pattern === 'ambush') {
+      // A ring of interceptors (and a bomber at heavier counts) takes up firing positions.
+      const count = Math.max(4, Math.min(6, wave.enemyCount + 1));
+      for (let slot = 0; slot < count; slot++) {
+        const spread = count === 1 ? 0.5 : slot / (count - 1);
+        const holdAlong = alongLength * (0.62 + Math.abs(spread - 0.5) * 0.22);
+        const holdCross = crossLength * (0.18 + spread * 0.64);
+        const pos = at(alongLength + 40 + slot * 18, holdCross);
+        const kind: EnemyKind = slot === Math.floor(count / 2) && count >= 5 ? 'bomber' : 'interceptor';
+        const enemy = this.spawnEnemy(kind, pos.x, pos.y, slot * 0.8, slot === 0);
+        enemy.flight = 'ambush';
+        enemy.flightA = holdAlong;
+        enemy.flightB = holdCross;
+      }
+      this.audio.playBossWarning();
+      this.floatingTexts.add('AMBUSH!', this.bounds.width / 2, this.bounds.height * 0.3, '#fbbf24', 1.8, 'large');
+    } else if (wave.pattern === 'lancer-strike') {
+      const count = Math.max(2, Math.min(4, wave.enemyCount - 1));
+      for (let slot = 0; slot < count; slot++) {
+        const pos = at(alongLength + 30, crossLength * (0.2 + (slot / Math.max(1, count - 1)) * 0.6));
+        const enemy = this.spawnEnemy('lancer', pos.x, pos.y, slot, false);
+        enemy.flight = 'charge';
+        enemy.flightA = slot * 0.35;
+      }
+    } else if (wave.pattern === 'mine-pass') {
+      const pos = at(alongLength + 50, anchorCross);
+      this.spawnEnemy('mine-layer', pos.x, pos.y, 0, true);
+      const escort = at(alongLength + 90, crossLength - anchorCross);
+      this.spawnEnemy('drone', escort.x, escort.y, 1, false);
+    } else if (wave.pattern === 'splitter-drift') {
+      const count = Math.max(2, Math.min(3, wave.enemyCount - 2));
+      for (let slot = 0; slot < count; slot++) {
+        const pos = at(alongLength + 44 + slot * 70, crossLength * (0.3 + slot * 0.2));
+        this.spawnEnemy('splitter', pos.x, pos.y, slot * 1.3, false);
+      }
+    } else if (wave.pattern === 'sniper-nest') {
+      for (const side of [0.22, 0.78]) {
+        const holdCross = crossLength * side;
+        const pos = at(alongLength + 40, holdCross);
+        const enemy = this.spawnEnemy('sniper', pos.x, pos.y, side * 4, false);
+        enemy.flight = 'ambush';
+        enemy.flightA = alongLength * 0.86;
+        enemy.flightB = holdCross;
+        enemy.fireTimer = 1.4;
+      }
+    } else if (wave.pattern === 'shield-wall') {
+      const count = Math.max(2, Math.min(4, wave.enemyCount - 1));
+      for (let slot = 0; slot < count; slot++) {
+        const pos = at(alongLength + 50, crossLength * (0.18 + (slot / Math.max(1, count - 1)) * 0.64));
+        this.spawnEnemy('shield-bearer', pos.x, pos.y, slot * 0.7, slot === 0);
+      }
+    } else if (wave.pattern === 'gunship-raid') {
+      const pos = at(alongLength + 70, crossLength * 0.5);
+      const gunship = this.spawnEnemy('gunship', pos.x, pos.y, 0, true);
+      gunship.flight = 'ambush';
+      gunship.flightA = alongLength * 0.72;
+      gunship.flightB = crossLength * 0.5;
+      for (const side of [0.22, 0.78]) {
+        const escort = at(alongLength + 30, crossLength * side);
+        this.spawnEnemy('interceptor', escort.x, escort.y, side * 3, false);
+      }
+      this.audio.playBossWarning();
+      this.floatingTexts.add('GUNSHIP INBOUND!', this.bounds.width / 2, this.bounds.height * 0.3, '#f43f5e', 2, 'large');
     }
   }
 
@@ -1570,7 +1803,7 @@ export class ShootEmUpSimulation {
     phaseOffset: number,
     guaranteedDrop: boolean,
     anchorSide: 'near' | 'far' | 'none' = 'none'
-  ): void {
+  ): EnemyEntity {
     const spec = ENEMY_SPECS[kind];
     const healthMultiplier = 1 + (this.blueprint.stageNumber - 1) * 0.22;
     const maxHealth = Math.round(spec.health * healthMultiplier);
@@ -1593,6 +1826,11 @@ export class ShootEmUpSimulation {
     enemy.anchorSide = anchorSide;
     enemy.hitFlashTimer = 0;
     enemy.guaranteedDrop = guaranteedDrop;
+    enemy.flight = 'cruise';
+    enemy.flightA = 0;
+    enemy.flightB = 0;
+    enemy.turnAngle = 0;
+    return enemy;
   }
 
   private checkBossTrigger(): void {
@@ -1760,7 +1998,9 @@ export class ShootEmUpSimulation {
       }
 
       const speedScale = this.blueprint.enemySpeedMultiplier;
-      if (enemy.kind === 'turret') {
+      if (enemy.flight !== 'cruise') {
+        this.updateEnemyFlight(enemy, dt, vectors, speedScale);
+      } else if (enemy.kind === 'turret') {
         enemy.x += vectors.scroll.x * this.blueprint.scrollSpeed * dt;
         enemy.y += vectors.scroll.y * this.blueprint.scrollSpeed * dt;
       } else if (enemy.kind === 'drone' || enemy.kind === 'supply-pod') {
@@ -1777,7 +2017,14 @@ export class ShootEmUpSimulation {
         const forwardSpeed = spec.speed * speedScale;
         enemy.x += (vectors.scroll.x * forwardSpeed + vectors.cross.x * trackVelocity) * dt;
         enemy.y += (vectors.scroll.y * forwardSpeed + vectors.cross.y * trackVelocity) * dt;
-      } else if (enemy.kind === 'carrier' || enemy.kind === 'bomber') {
+      } else if (enemy.kind === 'splitter-shard') {
+        // Shards scatter outward from the burst, then fall in with the scroll.
+        const scatter = Math.max(0, 1 - enemy.age * 1.6) * 150 * enemy.flightA * speedScale;
+        const forwardSpeed = spec.speed * speedScale;
+        enemy.x += (vectors.scroll.x * forwardSpeed + vectors.cross.x * scatter) * dt;
+        enemy.y += (vectors.scroll.y * forwardSpeed + vectors.cross.y * scatter) * dt;
+      } else {
+        // Carriers, bombers and the heavier new craft drift slowly forward.
         const drift = Math.sin(enemy.age * 2.2 + enemy.phaseOffset) * 44 * speedScale;
         const forwardSpeed = spec.speed * speedScale;
         enemy.x += (vectors.scroll.x * forwardSpeed + vectors.cross.x * drift) * dt;
@@ -1807,7 +2054,12 @@ export class ShootEmUpSimulation {
         );
       }
 
-      if (enemy.fireTimer <= 0 && isInsideArena && enemy.kind !== 'supply-pod') {
+      const isUnarmed =
+        enemy.kind === 'supply-pod' ||
+        enemy.kind === 'weaver' ||
+        enemy.kind === 'lancer' ||
+        enemy.kind === 'splitter-shard';
+      if (enemy.fireTimer <= 0 && isInsideArena && !isUnarmed) {
         this.fireEnemyAttack(enemy);
       }
 
@@ -1822,6 +2074,126 @@ export class ShootEmUpSimulation {
         this.pools.enemies.releaseAt(index);
       }
     }
+  }
+
+  /**
+   * Wave-assigned flight paths. Movement is worked out in stage axes: `along` is the scroll
+   * direction (toward the player's side), `cross` runs across the corridor.
+   */
+  private updateEnemyFlight(
+    enemy: EnemyEntity,
+    dt: number,
+    vectors: ReturnType<typeof getOrientationVectors>,
+    speedScale: number
+  ): void {
+    const spec = ENEMY_SPECS[enemy.kind];
+    const speed = spec.speed * speedScale;
+    let alongVelocity = 0;
+    let crossVelocity = 0;
+    let faceHeading = false;
+
+    if (enemy.flight === 'v-sweep') {
+      alongVelocity = speed * 1.25;
+      // After the formation has shown itself, each wing peels toward the player.
+      if (enemy.age > 1.4) {
+        const toPlayerCross =
+          (this.player.x - enemy.x) * vectors.cross.x + (this.player.y - enemy.y) * vectors.cross.y;
+        crossVelocity = Math.max(-70, Math.min(70, toPlayerCross * 1.2)) * speedScale;
+      }
+    } else if (enemy.flight === 'snake') {
+      // Every segment rides the same sine path; phaseOffset is the segment's delay along it.
+      alongVelocity = speed;
+      crossVelocity = Math.cos(enemy.age * 2.6 + enemy.phaseOffset) * 110 * speedScale;
+      faceHeading = true;
+    } else if (enemy.flight === 'loop-dive') {
+      const loopStart = 0.8;
+      const loopDuration = 1.5;
+      const fast = speed * 1.35;
+      if (enemy.age < loopStart) {
+        alongVelocity = fast;
+      } else if (enemy.age < loopStart + loopDuration) {
+        const theta = ((enemy.age - loopStart) / loopDuration) * Math.PI * 2;
+        alongVelocity = fast * Math.cos(theta);
+        crossVelocity = fast * Math.sin(theta) * enemy.flightA;
+      } else {
+        // Lock a dive line at where the player is now, then commit to it.
+        if (enemy.vx === 0 && enemy.vy === 0) {
+          const angle = Math.atan2(this.player.y - enemy.y, this.player.x - enemy.x);
+          const diveSpeed = 270 * speedScale;
+          enemy.vx = Math.cos(angle) * diveSpeed;
+          enemy.vy = Math.sin(angle) * diveSpeed;
+        }
+        enemy.x += enemy.vx * dt;
+        enemy.y += enemy.vy * dt;
+        this.faceEnemyToward(enemy, enemy.vx, enemy.vy, vectors);
+        return;
+      }
+      faceHeading = true;
+    } else if (enemy.flight === 'from-behind') {
+      alongVelocity = -speed * 1.2;
+      crossVelocity = Math.sin(enemy.age * 2 + enemy.phaseOffset) * 40 * speedScale;
+      faceHeading = true;
+    } else if (enemy.flight === 'wall-crawl') {
+      // Crawl a bit faster than the wall scrolls, glued to its edge.
+      alongVelocity = this.blueprint.scrollSpeed + 45 * speedScale;
+      const coords = getAlongAndCrossCoordinates(this.blueprint.orientation, this.bounds, enemy.x, enemy.y);
+      const { crossLength } = getAxisLengths(this.blueprint.orientation, this.bounds);
+      const wall = sampleTerrainThicknessAt(this.blueprint, Math.max(0, this.scrollDistance + coords.along));
+      const targetCross =
+        enemy.anchorSide === 'near'
+          ? wall.near + enemy.radius + 2
+          : crossLength - wall.far - enemy.radius - 2;
+      crossVelocity = (targetCross - coords.cross) * 9;
+    } else if (enemy.flight === 'charge') {
+      // Brake and line up on the player, then dash straight through.
+      const lineUp = 1.1 + enemy.flightA;
+      if (enemy.age < lineUp) {
+        const toPlayerCross =
+          (this.player.x - enemy.x) * vectors.cross.x + (this.player.y - enemy.y) * vectors.cross.y;
+        alongVelocity = speed * Math.max(0.15, 1 - enemy.age);
+        crossVelocity = Math.max(-160, Math.min(160, toPlayerCross * 3)) * speedScale;
+      } else {
+        alongVelocity = 560 * speedScale;
+      }
+    } else if (enemy.flight === 'ambush') {
+      // flightA/flightB: the hold point (along, cross). Rush in, hover and shoot, then charge out.
+      const holdTime = 4.2;
+      if (enemy.age < holdTime) {
+        const coords = getAlongAndCrossCoordinates(this.blueprint.orientation, this.bounds, enemy.x, enemy.y);
+        const sway = Math.sin(enemy.age * 2.4 + enemy.phaseOffset) * 14;
+        // Along coordinates grow away from the player; along velocity points toward the player.
+        alongVelocity = (coords.along - enemy.flightA) * 2.6;
+        crossVelocity = (enemy.flightB + sway - coords.cross) * 2.6;
+      } else {
+        alongVelocity = speed * 1.8;
+      }
+    }
+
+    const vx = vectors.scroll.x * alongVelocity + vectors.cross.x * crossVelocity;
+    const vy = vectors.scroll.y * alongVelocity + vectors.cross.y * crossVelocity;
+    enemy.x += vx * dt;
+    enemy.y += vy * dt;
+    if (faceHeading) {
+      this.faceEnemyToward(enemy, vx, vy, vectors);
+    } else {
+      enemy.turnAngle = 0;
+    }
+  }
+
+  /** Turn the sprite (drawn facing the scroll direction) to face its actual heading. */
+  private faceEnemyToward(
+    enemy: EnemyEntity,
+    vx: number,
+    vy: number,
+    vectors: ReturnType<typeof getOrientationVectors>
+  ): void {
+    if (Math.abs(vx) + Math.abs(vy) < 1) {
+      return;
+    }
+    let delta = Math.atan2(vy, vx) - Math.atan2(vectors.scroll.y, vectors.scroll.x);
+    while (delta > Math.PI) delta -= Math.PI * 2;
+    while (delta < -Math.PI) delta += Math.PI * 2;
+    enemy.turnAngle = delta;
   }
 
   private fireEnemyAttack(enemy: EnemyEntity): void {
@@ -1866,8 +2238,50 @@ export class ShootEmUpSimulation {
         });
       }
       enemy.fireTimer = 2.1 / fireRateScale;
-    } else if (enemy.kind === 'bomber') {
-      const mineSpeed = 95 * speedScale;
+    } else if (enemy.kind === 'sniper') {
+      // A single fast, well-aimed bolt after a long wind-up.
+      const boltSpeed = 400 * speedScale;
+      this.spawnProjectile({
+        fromPlayer: false,
+        kind: 'enemy-orb',
+        x: enemy.x,
+        y: enemy.y,
+        vx: Math.cos(angleToPlayer) * boltSpeed,
+        vy: Math.sin(angleToPlayer) * boltSpeed,
+        radius: 4,
+        damage: 1,
+        piercing: false,
+        maxLife: 3,
+        color: '#67e8f9',
+      });
+      enemy.fireTimer = 2.6 / fireRateScale;
+    } else if (enemy.kind === 'gunship') {
+      // Two turret mounts: a 3-way spread from each.
+      const boltSpeed = 170 * speedScale;
+      const vectors = getOrientationVectors(this.blueprint.orientation);
+      for (const side of [-1, 1]) {
+        const mountX = enemy.x + vectors.cross.x * side * 22;
+        const mountY = enemy.y + vectors.cross.y * side * 22;
+        const aim = Math.atan2(this.player.y - mountY, this.player.x - mountX);
+        for (let slot = -1; slot <= 1; slot++) {
+          this.spawnProjectile({
+            fromPlayer: false,
+            kind: 'enemy-orb',
+            x: mountX,
+            y: mountY,
+            vx: Math.cos(aim + slot * 0.2) * boltSpeed,
+            vy: Math.sin(aim + slot * 0.2) * boltSpeed,
+            radius: 5,
+            damage: 1,
+            piercing: false,
+            maxLife: 4.5,
+            color: '#f43f5e',
+          });
+        }
+      }
+      enemy.fireTimer = 1.5 / fireRateScale;
+    } else if (enemy.kind === 'bomber' || enemy.kind === 'mine-layer') {
+      const mineSpeed = (enemy.kind === 'mine-layer' ? 55 : 95) * speedScale;
       this.spawnProjectile({
         fromPlayer: false,
         kind: 'mine',
@@ -2330,7 +2744,7 @@ export class ShootEmUpSimulation {
     if (this.phase === 'PLAYING') {
       this.stageDeflections++;
       this.stageDeflectScore += 40;
-      this.addScore(40);
+      this.addScore(40, spawnX, spawnY);
     }
   }
 
@@ -2606,7 +3020,7 @@ export class ShootEmUpSimulation {
     if (this.phase === 'PLAYING') {
       this.stageDeflections++;
       this.stageDeflectScore += 50;
-      this.addScore(50);
+      this.addScore(50, shot.x, shot.y);
     }
   }
 
@@ -2702,7 +3116,10 @@ export class ShootEmUpSimulation {
         this.difficultyScaler.recordShotHit();
       }
 
-      enemy.health -= shot.damage;
+      // The shield-bearer's plate soaks shots from the front; the wave cannon and shots from behind get through.
+      const hitsShieldPlate =
+        enemy.kind === 'shield-bearer' && shot.kind !== 'wave' && this.isShotFromFront(enemy, shot);
+      enemy.health -= hitsShieldPlate ? shot.damage * 0.25 : shot.damage;
       enemy.hitFlashTimer = 0.08;
       const isEnergyShot = shot.kind === 'laser' || shot.kind === 'wave' || shot.deflected;
       const impactIntensity = shot.kind === 'wave' ? 1.8 : isEnergyShot ? 1.25 : 0.95;
@@ -2766,7 +3183,7 @@ export class ShootEmUpSimulation {
             this.stageTurretsDestroyed++;
             this.stageTurretScore += 600;
           }
-          this.addScore(600);
+          this.addScore(600, turret.worldX, turret.worldY);
           this.spawnExplosion(turret.worldX, turret.worldY, '#f97316', 14);
           this.spawnSpriteExplosion('mega', turret.worldX, turret.worldY, 96);
           this.screenShake = Math.max(this.screenShake, 7);
@@ -2933,7 +3350,7 @@ export class ShootEmUpSimulation {
   private destroyEnemy(index: number): void {
     const enemy = this.pools.enemies.active[index];
     this.enemiesDefeated++;
-    this.addScore(enemy.scoreValue);
+    this.addScore(enemy.scoreValue, enemy.x, enemy.y - enemy.radius);
     if (this.phase === 'PLAYING') {
       this.stageEnemiesDefeated++;
       this.stageCombatScore += enemy.scoreValue;
@@ -2958,8 +3375,25 @@ export class ShootEmUpSimulation {
       this.spawnRandomPowerUp(enemy.x, enemy.y);
     }
 
+    const burstX = enemy.x;
+    const burstY = enemy.y;
+    const isSplitter = enemy.kind === 'splitter';
     this.pools.enemies.releaseAt(index);
     this.recordTutorialEnemyDestroyed();
+
+    // A splitter breaks into three shards that scatter across the corridor.
+    if (isSplitter) {
+      for (const spread of [-1, 0, 1]) {
+        const shard = this.spawnEnemy('splitter-shard', burstX, burstY, spread, false);
+        shard.flightA = spread === 0 ? 0.001 : spread;
+      }
+    }
+  }
+
+  /** True when a player shot is heading into the enemy's nose (against the scroll direction). */
+  private isShotFromFront(enemy: EnemyEntity, shot: ProjectileEntity): boolean {
+    const vectors = getOrientationVectors(this.blueprint.orientation);
+    return shot.vx * vectors.scroll.x + shot.vy * vectors.scroll.y < 0;
   }
 
   private defeatBoss(): void {
@@ -2975,7 +3409,7 @@ export class ShootEmUpSimulation {
 
     const bossBounty = 2500 + this.blueprint.stageNumber * 1000;
     this.stageBossBounty = bossBounty;
-    this.addScore(bossBounty);
+    this.addScore(bossBounty, bossX, bossY, 'large');
     this.spawnExplosion(bossX, bossY, '#facc15', 30);
     this.spawnExplosion(bossX, bossY, '#f97316', 24);
 
@@ -3048,6 +3482,14 @@ export class ShootEmUpSimulation {
         stageDeflections: this.stageDeflections,
         performance,
       };
+    }
+
+    const unlock = recordStageClear(this.pilotProgress, this.blueprint.stageNumber);
+    this.pilotProgress = unlock.progress;
+    this.newlyUnlockedShips = unlock.newlyUnlocked;
+    writeStoredProgress(this.pilotProgress);
+    if (unlock.newlyUnlocked.length > 0) {
+      this.audio.playPowerUp();
     }
 
     this.inputController.resetTransientActions();
@@ -3132,7 +3574,7 @@ export class ShootEmUpSimulation {
       this.stagePickupsCollected++;
       this.stagePickupScore += 200;
     }
-    this.addScore(200);
+    this.addScore(200, player.x, player.y - 22);
 
     if (kind === 'spread' || kind === 'laser' || kind === 'homing') {
       const sameWeapon = player.weapon === kind;
@@ -3153,7 +3595,7 @@ export class ShootEmUpSimulation {
         if (this.phase === 'PLAYING') {
           this.stagePickupScore += 300;
         }
-        this.addScore(300);
+        this.addScore(300, player.x, player.y - 22);
       }
     } else if (kind === 'speed') {
       player.speedLevel = Math.min(PLAYER_MAX_SPEED_LEVEL, player.speedLevel + 1);
@@ -3479,8 +3921,16 @@ export class ShootEmUpSimulation {
     this.advanceTutorialStep();
   }
 
-  private addScore(points: number): void {
+  /** Award XP: the run's score, a "+N XP" pop where it was earned, and the pilot's level for this ship. */
+  private addScore(points: number, x?: number, y?: number, size: 'normal' | 'large' = 'normal'): void {
     this.score += points;
+    if (x !== undefined && y !== undefined) {
+      this.floatingTexts.add(`+${points} XP`, x, y, size === 'large' ? '#fbbf24' : '#fde047', size === 'large' ? 2.2 : undefined, size);
+    }
+    // Practice doesn't count: only real runs bank pilot XP (as the zombie game's test drive doesn't).
+    if (this.phase === 'PLAYING') {
+      this.bankPilotXp(points);
+    }
     if (this.score > this.highScore) {
       this.highScore = this.score;
       writeStoredHighScore(this.highScore);
@@ -3553,6 +4003,28 @@ export class ShootEmUpSimulation {
     return dx * dx + dy * dy;
   }
 
+  private bankPilotXp(points: number): void {
+    const shipId = this.player.shipId;
+    const gain = addPilotXp(pilotFor(this.pilotBook, shipId), points);
+    this.pilotBook = { ...this.pilotBook, [shipId]: gain.pilot };
+    writeStoredPilotLevels(this.pilotBook);
+    if (gain.levelsGained > 0) {
+      this.celebratePilotLevelUp(gain.pilot.level);
+    }
+  }
+
+  /** Level up mid-run: the shout, the new level, and a boon (shield + a weapon level) right now. */
+  private celebratePilotLevelUp(level: number): void {
+    const player = this.player;
+    player.hasShield = true;
+    player.weaponLevel = Math.min(PLAYER_MAX_WEAPON_LEVEL, player.weaponLevel + 1);
+    this.audio.playPowerUp();
+    this.spawnSpriteExplosion('plasma-cyan', player.x, player.y, 96);
+    this.floatingTexts.add('LEVEL UP!!!', player.x, player.y - 44, '#fde047', 2.4, 'large');
+    this.floatingTexts.add(`PILOT LV ${level}`, player.x, player.y - 30, '#67e8f9', 2.4);
+    this.floatingTexts.add('BOON: SHIELD + WEAPON UP', player.x, player.y - 18, '#4ade80', 2.4);
+  }
+
   private buildHudSnapshot(): HudSnapshot {
     const stageProgress = Math.max(0, Math.min(1, this.scrollDistance / this.blueprint.totalLength));
     const bossHealthRatio = this.boss.active
@@ -3592,6 +4064,12 @@ export class ShootEmUpSimulation {
       bossArmored: this.hasActiveBossTurrets(),
       enemiesDefeated: this.enemiesDefeated,
       soundMuted: this.audio.isMuted(),
+      selectedShipLockHint: shipLockHint(this.selectedShipId, this.pilotProgress),
+      unlockedShipIds: SHIP_SEQUENCE.filter((shipId) => isShipUnlocked(shipId, this.pilotProgress)),
+      unlockReveal: this.phase === 'STAGE_CLEAR' ? (this.newlyUnlockedShips[0] ?? null) : null,
+      pilotLevel: pilotFor(this.pilotBook, this.selectedShipId).level,
+      pilotXpFraction: xpBarFraction(pilotFor(this.pilotBook, this.selectedShipId)),
+      pilotNextPerk: nextPerkLabel(pilotFor(this.pilotBook, this.selectedShipId).level),
       tutorial: this.phase === 'TUTORIAL' ? buildTutorialSnapshot(this.tutorialState) : null,
       stageClearSummary: this.lastStageClearSummary,
       controlBindings: this.controlBindings,

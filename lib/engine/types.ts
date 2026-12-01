@@ -32,7 +32,15 @@ export type TutorialStepId =
 
 export type WeaponKind = 'pulse' | 'spread' | 'laser' | 'homing';
 
-export type ShipId = 'nighthawk' | 'khrobear' | 'earthcat' | 'thundersaur' | 'firebird';
+export type ShipId =
+  | 'nighthawk'
+  | 'khrobear'
+  | 'earthcat'
+  | 'thundersaur'
+  | 'firebird'
+  | 'vanguard'
+  | 'valkyrie'
+  | 'titan';
 
 export type BitDroneKind = 'shield' | 'assault';
 
@@ -70,7 +78,16 @@ export type EnemyKind =
   | 'turret'
   | 'carrier'
   | 'bomber'
-  | 'supply-pod';
+  | 'supply-pod'
+  | 'swooper'
+  | 'weaver'
+  | 'lancer'
+  | 'mine-layer'
+  | 'splitter'
+  | 'splitter-shard'
+  | 'sniper'
+  | 'shield-bearer'
+  | 'gunship';
 
 export type ExplosionKind =
   | 'hit-spark'
@@ -153,6 +170,26 @@ export interface ProjectileEntity {
   color: string;
 }
 
+/**
+ * How an enemy flies. 'cruise' keeps the per-kind default movement; the rest are set by a wave.
+ * - v-sweep: straight in as a V, then peels toward the player
+ * - snake: chain following one wavy path
+ * - loop-dive: flies in, loops, then dives at where the player was
+ * - from-behind: enters from the player's side of the screen and flies out ahead
+ * - wall-crawl: hugs a wall's edge, crawling toward the player
+ * - ambush: rushes to a hold point, hovers firing, then charges out
+ * - charge: slows to line up on the player, then dashes straight through
+ */
+export type FlightPattern =
+  | 'cruise'
+  | 'v-sweep'
+  | 'snake'
+  | 'loop-dive'
+  | 'from-behind'
+  | 'wall-crawl'
+  | 'ambush'
+  | 'charge';
+
 export interface EnemyEntity {
   id: number;
   kind: EnemyKind;
@@ -171,6 +208,12 @@ export interface EnemyEntity {
   anchorSide: 'near' | 'far' | 'none';
   hitFlashTimer: number;
   guaranteedDrop: boolean;
+  flight: FlightPattern;
+  /** Per-flight parameters (loop direction, hold point, …); meaning depends on `flight`. */
+  flightA: number;
+  flightB: number;
+  /** Extra sprite rotation so the enemy faces where it is flying (0 = default facing). */
+  turnAngle: number;
 }
 
 export interface BossTurret {
@@ -265,7 +308,24 @@ export interface TerrainSample {
 export interface WaveEvent {
   triggerDistance: number;
   spawned: boolean;
-  pattern: 'sine-squad' | 'pincer' | 'carrier-escort' | 'bomber-line' | 'supply-run';
+  pattern:
+    | 'sine-squad'
+    | 'pincer'
+    | 'carrier-escort'
+    | 'bomber-line'
+    | 'supply-run'
+    | 'v-sweep'
+    | 'snake-chain'
+    | 'loop-dive'
+    | 'rear-swarm'
+    | 'wall-crawlers'
+    | 'ambush'
+    | 'lancer-strike'
+    | 'mine-pass'
+    | 'splitter-drift'
+    | 'sniper-nest'
+    | 'shield-wall'
+    | 'gunship-raid';
   enemyCount: number;
   crossAnchorRatio: number;
 }
@@ -367,6 +427,15 @@ export interface HudSnapshot {
   enemiesDefeated: number;
   difficultyTier: DifficultyTier;
   soundMuted: boolean;
+  /** Hangar hint for the selected ship while it is still locked; null once flyable. */
+  selectedShipLockHint: string | null;
+  unlockedShipIds: ShipId[];
+  /** Ship whose unlock reveal is on screen (shown before the stage-clear summary), or null. */
+  unlockReveal: ShipId | null;
+  /** Pilot level and progress to the next level for the selected ship. */
+  pilotLevel: number;
+  pilotXpFraction: number;
+  pilotNextPerk: string | null;
   tutorial: TutorialSnapshot | null;
   stageClearSummary: StageClearSummary | null;
   controlBindings: ControlBindings;

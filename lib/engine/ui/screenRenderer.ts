@@ -19,6 +19,7 @@ import {
   isReverseHorizontalOrientation,
   isSideScrollOrientation,
 } from '../orientation';
+import { SHIP_UNLOCK_RULES } from '../shipUnlocks';
 import type { SpriteAtlas } from '../spriteAtlas';
 import { TUTORIAL_ITEM_GUIDE } from '../tutorialDirector';
 import type {
@@ -80,6 +81,8 @@ export function renderCanvasModalScreen(
 
     if (hud.phase === 'PAUSED') {
       renderPauseScreen(ctx, bounds, hud, pointer, hitboxes);
+    } else if (hud.phase === 'STAGE_CLEAR' && hud.unlockReveal) {
+      renderShipUnlockScreen(ctx, bounds, hud.unlockReveal, pointer, hitboxes, atlas, elapsedTime);
     } else if (hud.phase === 'STAGE_CLEAR') {
       renderStageClearScreen(ctx, bounds, hud, pointer, hitboxes);
     } else if (hud.phase === 'GAME_OVER') {
@@ -89,6 +92,130 @@ export function renderCanvasModalScreen(
     }
   }
 
+  ctx.restore();
+}
+
+/**
+ * Full-screen reveal for a newly unlocked ship: rotating rays in the ship's colour,
+ * the ship big and firing, its name and stats, what earned it, and a Continue button.
+ */
+function renderShipUnlockScreen(
+  ctx: CanvasRenderingContext2D,
+  bounds: Bounds,
+  shipId: ShipId,
+  pointer: CanvasPointerState,
+  hitboxes: CanvasButtonHitbox[],
+  atlas: SpriteAtlas,
+  elapsedTime: number
+): void {
+  const spec = SHIP_SPECS[shipId];
+  const { width, height } = bounds;
+  const centerX = width / 2;
+  const isCompact = height < 420;
+  const shipY = height * (isCompact ? 0.4 : 0.42);
+
+  ctx.save();
+  ctx.fillStyle = '#04060c';
+  ctx.fillRect(0, 0, width, height);
+
+  // Sunburst rays behind the ship.
+  const rayCount = 16;
+  const rayLength = Math.max(width, height);
+  ctx.save();
+  ctx.translate(centerX, shipY);
+  ctx.rotate(elapsedTime * 0.35);
+  ctx.fillStyle = `${spec.accentColor}22`;
+  for (let index = 0; index < rayCount; index++) {
+    const angle = (index / rayCount) * Math.PI * 2;
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.arc(0, 0, rayLength, angle, angle + Math.PI / rayCount);
+    ctx.closePath();
+    ctx.fill();
+  }
+  ctx.restore();
+
+  const glow = ctx.createRadialGradient(centerX, shipY, 6, centerX, shipY, 150);
+  glow.addColorStop(0, `${spec.accentColor}66`);
+  glow.addColorStop(1, 'rgba(4, 6, 12, 0)');
+  ctx.fillStyle = glow;
+  ctx.fillRect(0, 0, width, height);
+
+  // Headline.
+  const pulse = 0.75 + Math.sin(elapsedTime * 6) * 0.25;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.font = `700 ${isCompact ? 14 : 20}px "Press Start 2P", monospace`;
+  ctx.lineWidth = 6;
+  ctx.lineJoin = 'round';
+  ctx.strokeStyle = '#04060c';
+  const headlineY = shipY - (isCompact ? 92 : 128);
+  ctx.strokeText('NEW SHIP UNLOCKED!', centerX, headlineY, width - 24);
+  ctx.globalAlpha = pulse;
+  ctx.fillStyle = '#fde047';
+  ctx.fillText('NEW SHIP UNLOCKED!', centerX, headlineY, width - 24);
+  ctx.globalAlpha = 1;
+
+  // The ship, big, bobbing and firing.
+  const strip = atlas.ships[shipId];
+  const scale = isCompact ? 2.4 : 3.4;
+  const drawWidth = (spec.isHeavyChassis ? 66 : 64) * scale;
+  const drawHeight = (spec.isHeavyChassis ? 48 : 46) * scale;
+  const bob = Math.sin(elapsedTime * 2.4) * 5;
+  const frameIndex = Math.floor(elapsedTime * 2.4) % 4 === 0 ? 3 : 0;
+  ctx.imageSmoothingEnabled = false;
+  ctx.drawImage(
+    strip.image,
+    frameIndex * strip.frameWidth,
+    0,
+    strip.frameWidth,
+    strip.frameHeight,
+    centerX - drawWidth / 2,
+    shipY - drawHeight / 2 + bob,
+    drawWidth,
+    drawHeight
+  );
+  const sparkleA = 0.5 + Math.sin(elapsedTime * 5) * 0.5;
+  const sparkleB = 0.5 + Math.sin(elapsedTime * 5 + 2.1) * 0.5;
+  drawPixelSparkle(ctx, centerX - drawWidth * 0.45, shipY - drawHeight * 0.4, 6, sparkleA, '#fde047');
+  drawPixelSparkle(ctx, centerX + drawWidth * 0.42, shipY + drawHeight * 0.3, 5, sparkleB, '#ffffff');
+
+  // Name, tagline, and what earned it.
+  const nameY = shipY + drawHeight / 2 + (isCompact ? 18 : 28);
+  ctx.font = `700 ${isCompact ? 12 : 16}px "Press Start 2P", monospace`;
+  ctx.lineWidth = 5;
+  ctx.strokeText(spec.name, centerX, nameY, width - 24);
+  ctx.fillStyle = spec.accentColor;
+  ctx.fillText(spec.name, centerX, nameY, width - 24);
+
+  ctx.font = '700 11px "JetBrains Mono", monospace';
+  ctx.fillStyle = '#e2e8f0';
+  ctx.fillText(spec.tagline, centerX, nameY + 22, width - 24);
+
+  const earned = SHIP_UNLOCK_RULES[shipId]?.earned;
+  if (earned) {
+    ctx.font = '600 10px "JetBrains Mono", monospace';
+    ctx.fillStyle = '#94a3b8';
+    ctx.fillText(`★ ${earned} ★  NOW IN YOUR HANGAR`, centerX, nameY + 40, width - 24);
+  }
+
+  const buttonWidth = Math.min(width - 48, 300);
+  const buttonHeight = 40;
+  const buttonRect: CanvasRect = {
+    x: centerX - buttonWidth / 2,
+    y: Math.min(height - buttonHeight - 16, nameY + 60),
+    width: buttonWidth,
+    height: buttonHeight,
+  };
+  const chevrons = Math.floor(elapsedTime * 3.2) % 2 === 0;
+  drawArcadeStartButton(
+    ctx,
+    buttonRect,
+    chevrons ? '▶ CONTINUE ◀' : '  CONTINUE  ',
+    isRectHovered(buttonRect, pointer),
+    elapsedTime
+  );
+  hitboxes.push({ id: 'unlock-continue', rect: buttonRect, action: { type: 'dismiss-unlock' } });
   ctx.restore();
 }
 
@@ -122,18 +249,10 @@ function drawClassicArcadeHeader(
   ctx.save();
   ctx.textBaseline = 'top';
 
-  ctx.textAlign = 'left';
-  ctx.fillStyle = '#38bdf8';
-  ctx.font = labelFont;
-  ctx.fillText('1UP', 16, 14);
-  ctx.fillStyle = '#f8fafc';
-  ctx.font = valueFont;
-  ctx.fillText(formatLocaleNumber(hud.score), 16, 28);
-
   ctx.textAlign = 'center';
   ctx.fillStyle = '#f43f5e';
   ctx.font = labelFont;
-  ctx.fillText('HI-SCORE', bounds.width / 2, 14);
+  ctx.fillText('BEST XP', bounds.width / 2, 14);
   ctx.fillStyle = '#fbbf24';
   ctx.font = valueFont;
   ctx.fillText(formatLocaleNumber(hud.highScore), bounds.width / 2, 28);
@@ -260,37 +379,52 @@ function drawTitleShipHangar(
   ctx: CanvasRenderingContext2D,
   centerX: number,
   topY: number,
-  contentWidth: number,
-  hangarHeight: number,
+  bayWidth: number,
+  bayHeight: number,
+  isCompact: boolean,
   selectedOrientation: StageOrientation,
   selectedShipId: ShipId,
+  hud: HudSnapshot,
   pointer: CanvasPointerState,
   hitboxes: CanvasButtonHitbox[],
   atlas: SpriteAtlas,
   elapsedTime: number
 ): void {
   const shipSpec = SHIP_SPECS[selectedShipId];
+  const lockHint = hud.selectedShipLockHint;
+  const isLocked = lockHint !== null;
+  const accent = isLocked ? '#64748b' : shipSpec.accentColor;
   const isTopDown = !isSideScrollOrientation(selectedOrientation);
   const isReverseHorizontal = isReverseHorizontalOrientation(selectedOrientation);
   const vectors = getOrientationVectors(selectedOrientation);
-  const shipCenterY = topY + hangarHeight * 0.42;
+  const bayLeft = centerX - bayWidth / 2;
 
-  const arrowWidth = 34;
-  const arrowHeight = 36;
-  const arrowSpan = Math.min(contentWidth, 290);
+  ctx.save();
+
+  // The bay: a quiet frame tinted with the ship's colour.
+  ctx.fillStyle = 'rgba(8, 12, 24, 0.62)';
+  ctx.fillRect(bayLeft, topY, bayWidth, bayHeight);
+  ctx.strokeStyle = `${accent}55`;
+  ctx.lineWidth = 1;
+  ctx.strokeRect(bayLeft + 0.5, topY + 0.5, bayWidth - 1, bayHeight - 1);
+
+  const shipCenterY = topY + bayHeight * 0.37;
+
+  // Arrows sit inside the bay, level with the ship.
+  const arrowWidth = 30;
+  const arrowHeight = 40;
   const prevRect: CanvasRect = {
-    x: centerX - arrowSpan / 2,
+    x: bayLeft + 8,
     y: shipCenterY - arrowHeight / 2,
     width: arrowWidth,
     height: arrowHeight,
   };
   const nextRect: CanvasRect = {
-    x: centerX + arrowSpan / 2 - arrowWidth,
+    x: bayLeft + bayWidth - 8 - arrowWidth,
     y: shipCenterY - arrowHeight / 2,
     width: arrowWidth,
     height: arrowHeight,
   };
-
   drawArcadeOptionButton(ctx, prevRect, '◀', false, isRectHovered(prevRect, pointer));
   drawArcadeOptionButton(ctx, nextRect, '▶', false, isRectHovered(nextRect, pointer));
   hitboxes.push(
@@ -298,40 +432,36 @@ function drawTitleShipHangar(
     { id: 'ship-next', rect: nextRect, action: { type: 'cycle-ship', direction: 1 } }
   );
 
-  const driftX = Math.sin(elapsedTime * 2.1) * (isTopDown ? 8 : 4);
-  const driftY = Math.cos(elapsedTime * 2.6) * 4;
-  const shipX = centerX + driftX;
-  const shipY = shipCenterY + driftY;
+  const shipScale = isCompact ? 1.55 : 1.9;
+  const shipX = centerX + Math.sin(elapsedTime * 2.1) * (isTopDown ? 6 : 3);
+  const shipY = shipCenterY + Math.cos(elapsedTime * 2.6) * 3;
+
+  const halo = ctx.createRadialGradient(shipX, shipY, 4, shipX, shipY, 60 * shipScale);
+  halo.addColorStop(0, isLocked ? 'rgba(100, 116, 139, 0.16)' : `${shipSpec.accentColor}40`);
+  halo.addColorStop(1, 'rgba(0, 0, 0, 0)');
+  ctx.fillStyle = halo;
+  ctx.fillRect(bayLeft, topY, bayWidth, bayHeight);
 
   ctx.save();
   ctx.imageSmoothingEnabled = false;
-
-  const halo = ctx.createRadialGradient(shipX, shipY, 4, shipX, shipY, 46);
-  halo.addColorStop(0, `${shipSpec.accentColor}44`);
-  halo.addColorStop(1, 'rgba(0, 0, 0, 0)');
-  ctx.fillStyle = halo;
-  ctx.beginPath();
-  ctx.arc(shipX, shipY, 46, 0, Math.PI * 2);
-  ctx.fill();
-
-  ctx.save();
   ctx.translate(shipX, shipY);
   if (isTopDown) {
     ctx.rotate(vectors.shipAngle + Math.PI / 2);
   } else if (isReverseHorizontal) {
     ctx.scale(-1, 1);
   }
-
   const strip = isTopDown ? atlas.shipsTopDown[selectedShipId] : atlas.ships[selectedShipId];
   const isHeavyChassis = shipSpec.isHeavyChassis;
-  const drawWidth = isTopDown ? (isHeavyChassis ? 58 : 56) : isHeavyChassis ? 66 : 64;
-  const drawHeight = isTopDown ? (isHeavyChassis ? 58 : 56) : isHeavyChassis ? 48 : 46;
-  const isFiringBurst = Math.floor(elapsedTime * 2.4) % 4 === 0;
-  const frameIndex = isFiringBurst ? 3 : 0;
-
+  const drawWidth = (isTopDown ? (isHeavyChassis ? 58 : 56) : isHeavyChassis ? 66 : 64) * shipScale;
+  const drawHeight = (isTopDown ? (isHeavyChassis ? 58 : 56) : isHeavyChassis ? 48 : 46) * shipScale;
+  const isFiringBurst = !isLocked && Math.floor(elapsedTime * 2.4) % 4 === 0;
+  // A locked ship shows only as a faint silhouette.
+  if (isLocked) {
+    ctx.globalAlpha = 0.16;
+  }
   ctx.drawImage(
-    strip.image,
-    frameIndex * strip.frameWidth,
+    isLocked ? strip.flash : strip.image,
+    (isFiringBurst ? 3 : 0) * strip.frameWidth,
     0,
     strip.frameWidth,
     strip.frameHeight,
@@ -340,29 +470,97 @@ function drawTitleShipHangar(
     drawWidth,
     drawHeight
   );
-
   ctx.restore();
 
-  const labelY = topY + hangarHeight - 30;
+  // Name and tagline (or what unlocks it).
+  const nameY = topY + bayHeight * 0.68;
   ctx.textAlign = 'center';
-  ctx.textBaseline = 'top';
-  ctx.fillStyle = shipSpec.accentColor;
-  ctx.font = '700 9.5px "Press Start 2P", monospace';
-  ctx.fillText(shipSpec.name, centerX, labelY);
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = accent;
+  ctx.font = `700 ${isCompact ? 10 : 12}px "Press Start 2P", monospace`;
+  ctx.fillText(isLocked ? `🔒 ${shipSpec.name}` : shipSpec.name, centerX, nameY, bayWidth - 20);
 
-  ctx.fillStyle = '#cbd5e1';
-  ctx.font = '600 9.5px "JetBrains Mono", monospace';
-  ctx.fillText(shipSpec.tagline, centerX, labelY + 14);
+  ctx.fillStyle = isLocked ? '#fbbf24' : '#cbd5e1';
+  ctx.font = '600 10px "JetBrains Mono", monospace';
+  ctx.fillText(lockHint ?? shipSpec.tagline, centerX, nameY + (isCompact ? 14 : 17), bayWidth - 20);
 
-  const pipSpacing = 12;
-  const pipStartX = centerX - ((SHIP_SEQUENCE.length - 1) * pipSpacing) / 2;
-  const pipY = labelY + 29;
+  // Footer strip of the bay: pilot level and XP on the left, hangar pips on the right.
+  const footerY = topY + bayHeight - 12;
+  const pipSpacing = 10;
+  const pipsWidth = (SHIP_SEQUENCE.length - 1) * pipSpacing;
+  const pipStartX = bayLeft + bayWidth - 14 - pipsWidth;
   for (let index = 0; index < SHIP_SEQUENCE.length; index++) {
     const isCurrent = SHIP_SEQUENCE[index] === selectedShipId;
-    ctx.fillStyle = isCurrent ? shipSpec.accentColor : '#334155';
-    ctx.fillRect(pipStartX + index * pipSpacing - (isCurrent ? 4 : 2.5), pipY, isCurrent ? 8 : 5, 3);
+    const isPipLocked = !hud.unlockedShipIds.includes(SHIP_SEQUENCE[index]);
+    ctx.fillStyle = isCurrent ? accent : isPipLocked ? '#1e293b' : '#475569';
+    const pipWidth = isCurrent ? 7 : 4;
+    ctx.fillRect(pipStartX + index * pipSpacing - pipWidth / 2, footerY - 1.5, pipWidth, 3);
   }
 
+  if (!isLocked) {
+    const levelX = bayLeft + 14;
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#67e8f9';
+    ctx.font = '700 7.5px "Press Start 2P", monospace';
+    const levelLabel = `PILOT LV ${formatLocaleNumber(hud.pilotLevel)}`;
+    ctx.fillText(levelLabel, levelX, footerY);
+    const barX = levelX + ctx.measureText(levelLabel).width + 8;
+    const barWidth = Math.max(24, Math.min(80, pipStartX - barX - 16));
+    ctx.fillStyle = '#1e293b';
+    ctx.fillRect(barX, footerY - 1.5, barWidth, 3);
+    ctx.fillStyle = '#67e8f9';
+    ctx.fillRect(barX, footerY - 1.5, Math.round(barWidth * hud.pilotXpFraction), 3);
+  }
+
+  ctx.restore();
+}
+
+/** One-row stage vector picker: ◀ VECTOR · EAST → ▶ */
+function drawVectorPicker(
+  ctx: CanvasRenderingContext2D,
+  centerX: number,
+  topY: number,
+  width: number,
+  height: number,
+  selectedOrientation: StageOrientation,
+  pointer: CanvasPointerState,
+  hitboxes: CanvasButtonHitbox[]
+): void {
+  const index = ORIENTATION_SEQUENCE.indexOf(selectedOrientation);
+  const count = ORIENTATION_SEQUENCE.length;
+  const previous = ORIENTATION_SEQUENCE[(index - 1 + count) % count];
+  const next = ORIENTATION_SEQUENCE[(index + 1) % count];
+  const left = centerX - width / 2;
+  const arrowWidth = 30;
+
+  const prevRect: CanvasRect = { x: left, y: topY, width: arrowWidth, height };
+  const nextRect: CanvasRect = { x: left + width - arrowWidth, y: topY, width: arrowWidth, height };
+  drawArcadeOptionButton(ctx, prevRect, '◀', false, isRectHovered(prevRect, pointer));
+  drawArcadeOptionButton(ctx, nextRect, '▶', false, isRectHovered(nextRect, pointer));
+  hitboxes.push(
+    { id: 'vector-prev', rect: prevRect, action: { type: 'select-orientation', orientation: previous } },
+    { id: 'vector-next', rect: nextRect, action: { type: 'select-orientation', orientation: next } }
+  );
+
+  ctx.save();
+  ctx.textBaseline = 'middle';
+  ctx.textAlign = 'center';
+  const midY = topY + height / 2 + 1;
+  ctx.font = '700 7.5px "Press Start 2P", monospace';
+  const label = 'VECTOR';
+  ctx.font = '700 10px "Press Start 2P", monospace';
+  const value = ORIENTATION_LABELS[selectedOrientation].toUpperCase();
+  const valueWidth = ctx.measureText(value).width;
+  ctx.font = '700 7.5px "Press Start 2P", monospace';
+  const labelWidth = ctx.measureText(label).width;
+  const gap = 10;
+  const groupLeft = centerX - (labelWidth + gap + valueWidth) / 2;
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#64748b';
+  ctx.fillText(label, groupLeft, midY);
+  ctx.fillStyle = '#fbbf24';
+  ctx.font = '700 10px "Press Start 2P", monospace';
+  ctx.fillText(value, groupLeft + labelWidth + gap, midY);
   ctx.restore();
 }
 
@@ -381,167 +579,107 @@ function renderTitleScreen(
   drawClassicArcadeHeader(ctx, bounds, hud, pointer, hitboxes);
 
   const centerX = bounds.width / 2;
-  const contentWidth = Math.min(bounds.width - 28, 356);
-  const contentLeft = centerX - contentWidth / 2;
-  const availableHeight = bounds.height - 92;
-  const isCompactHeight = availableHeight < 420;
+  const contentWidth = Math.min(bounds.width - 28, 340);
+  const availableHeight = bounds.height - 70;
+  const isCompact = availableHeight < 440;
 
-  const logoWidth = Math.min(contentWidth, isCompactHeight ? 204 : 312);
+  const logoWidth = Math.min(contentWidth, isCompact ? 196 : 300);
   const logoHeight = Math.round(logoWidth * (151 / 480));
-  const subtitleHeight = 24;
-  const hangarHeight = isCompactHeight ? 78 : 98;
-  const optionRowHeight = isCompactHeight ? 24 : 28;
-  const optionRowGap = 5;
-  const selectorBlockHeight = 14 + optionRowHeight * 2 + optionRowGap;
-  const startButtonHeight = isCompactHeight ? 36 : 40;
-  const secondaryButtonHeight = isCompactHeight ? 28 : 32;
-  const actionButtonGap = 7;
-  const sectionGap = isCompactHeight ? 7 : 12;
+  const subtitleHeight = 26;
+  const bayHeight = isCompact ? 124 : 164;
+  const vectorHeight = isCompact ? 26 : 30;
+  const startButtonHeight = isCompact ? 36 : 42;
+  const secondaryButtonHeight = isCompact ? 26 : 30;
+  const gap = isCompact ? 8 : 14;
+  const smallGap = 7;
 
   const totalStackHeight =
     logoHeight +
     subtitleHeight +
-    hangarHeight +
-    selectorBlockHeight +
+    gap +
+    bayHeight +
+    gap +
+    vectorHeight +
+    gap +
     startButtonHeight +
-    actionButtonGap +
-    secondaryButtonHeight +
-    sectionGap * 3;
-  const stackStartY = Math.max(44, 44 + (availableHeight - totalStackHeight) / 2);
+    smallGap +
+    secondaryButtonHeight;
+  const stackStartY = Math.max(48, 48 + (availableHeight - totalStackHeight) / 2);
 
   drawTitleLogoHero(ctx, centerX, stackStartY, logoWidth, logoHeight, atlas, elapsedTime);
 
-  const hangarTopY = stackStartY + logoHeight + subtitleHeight + sectionGap;
+  const bayTopY = stackStartY + logoHeight + subtitleHeight + gap;
   drawTitleShipHangar(
     ctx,
     centerX,
-    hangarTopY,
+    bayTopY,
     contentWidth,
-    hangarHeight,
+    bayHeight,
+    isCompact,
     selectedOrientation,
     selectedShipId,
+    hud,
     pointer,
     hitboxes,
     atlas,
     elapsedTime
   );
 
-  const selectorLabelY = hangarTopY + hangarHeight + sectionGap;
+  const vectorY = bayTopY + bayHeight + gap;
+  drawVectorPicker(ctx, centerX, vectorY, contentWidth, vectorHeight, selectedOrientation, pointer, hitboxes);
 
-  ctx.save();
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'top';
-  ctx.fillStyle = '#94a3b8';
-  ctx.font = '700 8.5px "Press Start 2P", monospace';
-  ctx.fillText('- SELECT STAGE VECTOR -', centerX, selectorLabelY);
-  ctx.restore();
-
-  const optionColumns = 4;
-  const optionGap = 5;
-  const optionWidth = (contentWidth - optionGap * (optionColumns - 1)) / optionColumns;
-  const optionStartY = selectorLabelY + 14;
-  const optionRows = Math.ceil(ORIENTATION_SEQUENCE.length / optionColumns);
-
-  for (let index = 0; index < ORIENTATION_SEQUENCE.length; index++) {
-    const orientation = ORIENTATION_SEQUENCE[index];
-    const col = index % optionColumns;
-    const row = Math.floor(index / optionColumns);
-    const rect: CanvasRect = {
-      x: contentLeft + col * (optionWidth + optionGap),
-      y: optionStartY + row * (optionRowHeight + optionRowGap),
-      width: optionWidth,
-      height: optionRowHeight,
-    };
-    const isSelected = orientation === selectedOrientation;
-
-    drawArcadeOptionButton(
-      ctx,
-      rect,
-      ORIENTATION_LABELS[orientation],
-      isSelected,
-      isRectHovered(rect, pointer)
-    );
-    hitboxes.push({
-      id: `orientation-${orientation}`,
-      rect,
-      action: { type: 'select-orientation', orientation },
-    });
-  }
-
-  const gridBottomY = optionStartY + optionRowHeight * optionRows + optionRowGap * (optionRows - 1);
-  const startWidth = Math.min(contentWidth, 316);
   const startRect: CanvasRect = {
-    x: centerX - startWidth / 2,
-    y: gridBottomY + sectionGap,
-    width: startWidth,
+    x: centerX - contentWidth / 2,
+    y: vectorY + vectorHeight + gap,
+    width: contentWidth,
     height: startButtonHeight,
   };
   const showChevrons = Math.floor(elapsedTime * 3.2) % 2 === 0;
-  const startLabel = showChevrons ? '▶ PRESS START ◀' : '  PRESS START  ';
+  const startLabel = hud.selectedShipLockHint
+    ? 'SHIP LOCKED'
+    : showChevrons
+      ? '▶ PRESS START ◀'
+      : '  PRESS START  ';
   drawArcadeStartButton(ctx, startRect, startLabel, isRectHovered(startRect, pointer), elapsedTime);
-  hitboxes.push({
-    id: 'title-start',
-    rect: startRect,
-    action: { type: 'start-game' },
-  });
+  hitboxes.push({ id: 'title-start', rect: startRect, action: { type: 'start-game' } });
 
   const secondaryGap = 8;
-  const dailyButtonWidth = Math.round((startWidth - secondaryGap) * 0.56);
-  const tutorialButtonWidth = startWidth - secondaryGap - dailyButtonWidth;
-  const secondaryY = startRect.y + startButtonHeight + actionButtonGap;
-
+  const halfWidth = (contentWidth - secondaryGap) / 2;
+  const secondaryY = startRect.y + startButtonHeight + smallGap;
   const dailyRect: CanvasRect = {
-    x: centerX - startWidth / 2,
+    x: startRect.x,
     y: secondaryY,
-    width: dailyButtonWidth,
+    width: halfWidth,
     height: secondaryButtonHeight,
   };
-  const dailyLabel = `DAILY #${hud.dailySeed}`;
-  drawArcadeOptionButton(ctx, dailyRect, dailyLabel, true, isRectHovered(dailyRect, pointer));
-  hitboxes.push({
-    id: 'title-daily',
-    rect: dailyRect,
-    action: { type: 'start-daily' },
-  });
-
   const tutorialRect: CanvasRect = {
-    x: dailyRect.x + dailyButtonWidth + secondaryGap,
+    x: startRect.x + halfWidth + secondaryGap,
     y: secondaryY,
-    width: tutorialButtonWidth,
+    width: halfWidth,
     height: secondaryButtonHeight,
   };
-  drawArcadeOptionButton(
-    ctx,
-    tutorialRect,
-    'TUTORIAL',
-    false,
-    isRectHovered(tutorialRect, pointer)
+  drawArcadeOptionButton(ctx, dailyRect, `DAILY #${hud.dailySeed}`, false, isRectHovered(dailyRect, pointer));
+  drawArcadeOptionButton(ctx, tutorialRect, 'TUTORIAL', false, isRectHovered(tutorialRect, pointer));
+  hitboxes.push(
+    { id: 'title-daily', rect: dailyRect, action: { type: 'start-daily' } },
+    { id: 'title-tutorial', rect: tutorialRect, action: { type: 'start-tutorial' } }
   );
-  hitboxes.push({
-    id: 'title-tutorial',
-    rect: tutorialRect,
-    action: { type: 'start-tutorial' },
-  });
 
-  ctx.save();
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'bottom';
-
+  // One quiet hint line at the bottom.
   const isWideViewport = bounds.width >= 540;
   const fireKey = formatKeyCodeLabel(hud.controlBindings.fire);
   const waveKey = formatKeyCodeLabel(hud.controlBindings.wave);
   const rollKey = formatKeyCodeLabel(hud.controlBindings.barrelRoll);
   const podKey = formatKeyCodeLabel(hud.controlBindings.forcePod);
   const controlsLine = isWideViewport
-    ? `MOVE · ${fireKey} FIRE · ${waveKey}/RMB WAVE · ${rollKey}/DBL-CLICK ROLL · ${podKey} POD`
-    : 'DRAG AUTO-FIRE · DBL-TAP ROLL · TAP WAVE';
-  ctx.fillStyle = '#94a3b8';
+    ? `MOVE · ${fireKey} FIRE · ${waveKey} WAVE · ${rollKey} ROLL · ${podKey} POD`
+    : 'DRAG TO FLY · DBL-TAP ROLL · TAP WAVE';
+  ctx.save();
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'bottom';
+  ctx.fillStyle = '#475569';
   ctx.font = '600 9.5px "JetBrains Mono", monospace';
-  ctx.fillText(controlsLine, centerX, bounds.height - 30);
-
-  ctx.fillStyle = '#fbbf24';
-  ctx.font = '700 8.5px "Press Start 2P", monospace';
-  ctx.fillText(`CREDIT ${formatLocaleNumber(1)}  ·  2141 ARCADE SYSTEM`, centerX, bounds.height - 12);
+  ctx.fillText(controlsLine, centerX, bounds.height - 12);
   ctx.restore();
 }
 
@@ -897,7 +1035,7 @@ function renderScoreBreakdownColumn(
   ctx.textBaseline = 'top';
   ctx.fillStyle = '#94a3b8';
   ctx.font = '700 9px "JetBrains Mono", monospace';
-  ctx.fillText('SCORE BREAKDOWN', x, cursorY);
+  ctx.fillText('XP BREAKDOWN', x, cursorY);
   cursorY += 15;
 
   const combatScore = summary ? summary.combatScore : 0;
@@ -973,7 +1111,7 @@ function renderScoreBreakdownColumn(
   ctx.textBaseline = 'top';
   ctx.fillStyle = '#94a3b8';
   ctx.font = '600 10.5px "DM Sans", sans-serif';
-  ctx.fillText('Total Score', x, cursorY + 1);
+  ctx.fillText('Total XP', x, cursorY + 1);
 
   ctx.textAlign = 'right';
   ctx.fillStyle = '#fbbf24';
@@ -1301,7 +1439,7 @@ function renderGameOverScreen(
   const headerTag = isDailyRun
     ? `Daily ${hud.dailyDateKey} · Seed #${hud.dailySeed}`
     : isNewRecord
-      ? 'New High Score'
+      ? 'New Best XP'
       : `Reached Stage ${formatLocaleNumber(hud.stageNumber)}`;
   ctx.fillText(headerTag, left, panelRect.y + 18);
 
@@ -1314,8 +1452,8 @@ function renderGameOverScreen(
 
   ctx.fillStyle = '#94a3b8';
   ctx.font = '500 10.5px "DM Sans", sans-serif';
-  ctx.fillText('Final Score', left, panelRect.y + 84);
-  ctx.fillText(isDailyRun ? 'Daily Best' : 'Best Score', midX, panelRect.y + 84);
+  ctx.fillText('Run XP', left, panelRect.y + 84);
+  ctx.fillText(isDailyRun ? 'Daily Best' : 'Best XP', midX, panelRect.y + 84);
 
   ctx.fillStyle = '#fbbf24';
   ctx.font = '700 14px "JetBrains Mono", monospace';
