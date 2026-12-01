@@ -12,7 +12,9 @@ import {
 } from './types';
 
 const API_TIMEOUT_MS = 8_000;
-const CODE_PATTERN = /^[A-Z2-9]{6}$/;
+/** Matches the play server's codes: 5 letters from BCDFGHJKMNPRTVWX (no vowels or look-alikes). */
+export const ROOM_CODE_LENGTH = 5;
+const CODE_PATTERN = /^[BCDFGHJKMNPRTVWX]{5}$/;
 
 export function getPlayApiUrl(): string {
   const configured = process.env.NEXT_PUBLIC_PLAY_API?.trim();

@@ -330,7 +330,7 @@ export function OnlineLobbyModal({
 
                     <p className="text-xs text-slate-400">
                       {visibility === 'private'
-                        ? 'Creates an invite-only 6-character code and shareable link for up to 4 pilots.'
+                        ? 'Creates an invite-only 5-letter code and shareable link for up to 4 pilots.'
                         : 'Lists your squadron in the public 2141 lobby so other pilots can quick-match in.'}
                     </p>
 
@@ -349,9 +349,9 @@ export function OnlineLobbyModal({
                       <input
                         type="text"
                         value={codeInput}
-                        onChange={(event) => setCodeInput(event.target.value.toUpperCase().slice(0, 6))}
+                        onChange={(event) => setCodeInput(event.target.value.toUpperCase().slice(0, 5))}
                         placeholder="ROOM CODE"
-                        maxLength={6}
+                        maxLength={5}
                         className="flex-1 rounded-lg border border-slate-700 bg-slate-900/80 px-3 py-2 font-mono text-sm font-bold tracking-widest uppercase text-slate-100 placeholder:text-slate-500 focus:border-[#62c9ff] focus:outline-none"
                       />
                       <button

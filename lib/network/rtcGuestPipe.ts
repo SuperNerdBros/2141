@@ -1,6 +1,7 @@
 import { socketUrl } from './playApi';
 import {
   GAME_CHANNEL,
+  PROTOCOL_VERSION,
   type GuestSignal,
   type IceCandidateInit,
   type IceServer,
@@ -51,7 +52,8 @@ export class RtcGuestPipe {
   open(handlers: GuestPipeHandlers): void {
     this.handlers = handlers;
     this.closed = false;
-    const url = socketUrl(this.api, `/v1/rooms/${encodeURIComponent(this.code)}/guest`);
+    // The room refuses a guest whose protocol differs from the host's, so say which one this build speaks.
+    const url = socketUrl(this.api, `/v1/rooms/${encodeURIComponent(this.code)}/guest?protocol=${PROTOCOL_VERSION}`);
     const ws = new WebSocket(url);
     this.signal = ws;
 

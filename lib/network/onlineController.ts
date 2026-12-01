@@ -143,7 +143,7 @@ export class OnlineRoomController {
   async joinByCode(rawCode: string, callsign: string): Promise<boolean> {
     const code = normalizeRoomCode(rawCode);
     if (!code) {
-      this.patchState({ error: 'Enter a valid 6-character room code.' });
+      this.patchState({ error: 'Enter a valid 5-letter room code.' });
       return false;
     }
 
